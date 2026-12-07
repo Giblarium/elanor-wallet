@@ -254,3 +254,9 @@ details.feat[open] summary{border-bottom:1px solid var(--line);}
 .perline:last-of-type{border-bottom:none;}
 .perlabel{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;padding-top:2px;}
 .pertext{font-size:13px;}
+
+/* ---------- ссылка на данные ---------- */
+.share-link{
+  font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.35;
+  word-break:break-all;resize:none;min-height:90px;margin-top:8px;
+}

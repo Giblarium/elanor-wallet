@@ -205,6 +205,14 @@
   function getSheetState() { return S; }
   function getStoreState() { return W; }
 
+  function setStoreState(raw) {
+    W = normalizeStore(raw);
+    S = W.sheets[W.activeLevel];
+    D = ROOT.levels[W.activeLevel];
+    save();
+    renderAll();
+  }
+
   function activateLevel(level) {
     const key = String(level);
     if (!ROOT.levels[key]) return false;
@@ -1302,6 +1310,185 @@
     reader.readAsText(file);
   }
 
+  /* ---------- ссылка на данные ---------- */
+
+  function bytesToB64url(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function b64urlToBytes(text) {
+    let s = String(text).replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function encodeSharePayload(payload) {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    if (typeof CompressionStream === "function") {
+      try {
+        const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+        const buf = await new Response(stream).arrayBuffer();
+        return "z" + bytesToB64url(new Uint8Array(buf));
+      } catch (e) {}
+    }
+    return "j" + bytesToB64url(bytes);
+  }
+  async function decodeShare(text) {
+    const mode = text.charAt(0);
+    const body = (mode === "z" || mode === "j") ? text.slice(1) : text;
+    const bytes = b64urlToBytes(body);
+    let json;
+    if (mode === "z") {
+      if (typeof DecompressionStream !== "function") throw new Error("Нет поддержки сжатия");
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      json = await new Response(stream).text();
+    } else {
+      json = new TextDecoder().decode(bytes);
+    }
+    return JSON.parse(json);
+  }
+  function buildSharePayload() {
+    return {
+      app: "elanor",
+      v: 2,
+      exportedAt: new Date().toISOString(),
+      wallet: window.WalletApp ? window.WalletApp.getState() : null,
+      xp: W.xp,
+      xpLog: W.xpLog,
+      activeLevel: W.activeLevel,
+      sheets: W.sheets
+    };
+  }
+  async function buildShareLink() {
+    const encoded = await encodeSharePayload(buildSharePayload());
+    return location.origin + location.pathname + "#d=" + encoded;
+  }
+  function clearShareHash() {
+    try { history.replaceState(null, "", location.pathname + location.search); }
+    catch (e) { location.hash = ""; }
+  }
+  async function copyText(text, box) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+    if (box) {
+      box.focus();
+      box.select();
+      try { return document.execCommand("copy"); } catch (e) {}
+    }
+    return false;
+  }
+  function closeOverlay(ov) {
+    if (!ov) return;
+    ov.remove();
+    document.body.classList.remove("lock");
+  }
+  function openOverlay(html) {
+    const ov = document.createElement("div");
+    ov.className = "overlay open";
+    ov.innerHTML = '<div class="sheet" role="dialog" aria-modal="true">' + html + "</div>";
+    document.body.appendChild(ov);
+    document.body.classList.add("lock");
+    ov.addEventListener("click", function (e) {
+      if (e.target === ov) closeOverlay(ov);
+    });
+    return ov;
+  }
+  async function shareLink() {
+    let link;
+    try { link = await buildShareLink(); }
+    catch (e) { toastSafe("Не удалось создать ссылку"); return; }
+    const ov = openOverlay(
+      '<div class="sh-head"><div class="t">Поделиться данными</div><button class="x" data-close aria-label="Закрыть">×</button></div>' +
+      '<div class="hint">Ссылка содержит текущий лист и кошелёк. Открывший её увидит эти данные.</div>' +
+      '<textarea class="share-link" id="shareLinkBox" readonly rows="3" aria-label="Ссылка на данные"></textarea>' +
+      '<div class="hint" id="shareLen"></div>' +
+      '<button class="btn primary block" data-copy style="margin-top:8px">Скопировать ссылку</button>' +
+      (navigator.share ? '<button class="btn block" data-native style="margin-top:8px">Поделиться…</button>' : "") +
+      '<button class="btn block" data-close style="margin-top:8px">Закрыть</button>'
+    );
+    const box = ov.querySelector("#shareLinkBox");
+    box.value = link;
+    ov.querySelector("#shareLen").textContent = link.length > 8000
+      ? "Ссылка длинная: " + link.length + " символов. Для мессенджеров надёжнее экспорт в файл."
+      : "Длина ссылки: " + link.length + " символов.";
+    ov.addEventListener("click", async function (e) {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.hasAttribute("data-close")) { closeOverlay(ov); return; }
+      if (b.hasAttribute("data-copy")) {
+        const ok = await copyText(link, box);
+        toastSafe(ok ? "Ссылка скопирована" : "Скопируй ссылку из поля");
+        return;
+      }
+      if (b.hasAttribute("data-native")) {
+        try {
+          await navigator.share({ title: "Эланор", text: "Данные приложения «Эланор»", url: link });
+        } catch (err) {}
+      }
+    });
+    box.focus();
+    box.select();
+  }
+  function sharedSummary(payload) {
+    const level = payload.activeLevel || ROOT.current;
+    const items = payload.wallet && Array.isArray(payload.wallet.items) ? payload.wallet.items.length : 0;
+    const xp = Number(payload.xp) || 0;
+    return D.meta.name + " · " + level + " уровень · " + xp.toLocaleString("ru-RU") + " XP · предметов: " + items;
+  }
+  function applySharedPayload(payload) {
+    if (payload.wallet && window.WalletApp) window.WalletApp.setState(payload.wallet);
+    if (payload.sheets) {
+      setStoreState(payload);
+    } else if (payload.sheet) {
+      S = normalizeSheet(payload.sheet);
+      W.sheets[W.activeLevel] = S;
+      if (payload.xp != null) W.xp = Math.max(0, int(payload.xp, 0));
+      save();
+      renderAll();
+    }
+    clearShareHash();
+  }
+  function showImportDialog(payload) {
+    const ov = openOverlay(
+      '<div class="sh-head"><div class="t">Данные из ссылки</div><button class="x" data-keep aria-label="Закрыть">×</button></div>' +
+      '<div class="card" style="margin-bottom:10px"><div class="eqtitle">Что в ссылке</div>' +
+        '<div class="spelltext">' + esc(sharedSummary(payload)) + "</div></div>" +
+      '<div class="hint">Импорт заменит текущие лист и кошелёк на этом устройстве.</div>' +
+      '<button class="btn primary block" data-apply style="margin-top:10px">Импортировать</button>' +
+      '<button class="btn block" data-keep style="margin-top:8px">Оставить текущие данные</button>'
+    );
+    ov.addEventListener("click", function (e) {
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.hasAttribute("data-apply")) {
+        applySharedPayload(payload);
+        closeOverlay(ov);
+        toastSafe("Данные из ссылки загружены");
+      } else if (b.hasAttribute("data-keep")) {
+        closeOverlay(ov);
+        clearShareHash();
+      }
+    });
+  }
+  async function handleSharedHash() {
+    const m = /^#d=(.+)$/.exec(location.hash || "");
+    if (!m) return;
+    let payload = null;
+    try { payload = await decodeShare(m[1]); }
+    catch (e) { toastSafe("Ссылка с данными повреждена"); clearShareHash(); return; }
+    if (!payload || payload.app !== "elanor") {
+      toastSafe("В ссылке нет данных Эланор");
+      clearShareHash();
+      return;
+    }
+    showImportDialog(payload);
+  }
+
   function resetAll(done) {
     if (!confirm("Сбросить лист и кошелёк? Это удалит всё игровое состояние.")) return;
     if (window.WalletApp) window.WalletApp.reset();
@@ -1318,16 +1505,23 @@
     getState: getSheetState,
     getStore: getStoreState,
     setState: setSheetState,
+    setStore: setStoreState,
     setLevel: activateLevel,
     reset: resetSheet,
     exportAll: exportAll,
     importAll: importAll,
     resetAll: resetAll,
+    shareLink: shareLink,
+    buildShareLink: buildShareLink,
     refreshEquipment: renderEquipment
   };
 
   window.addEventListener("elanor:wallet-changed", renderEquipment);
 
+  const shareBtn = document.getElementById("share");
+  if (shareBtn) shareBtn.addEventListener("click", function () { shareLink(); });
+
   renderAll();
   if (typeof window.switchTab === "function") window.switchTab("sheet");
+  handleSharedHash();
 })();
