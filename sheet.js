@@ -279,9 +279,12 @@
           : "") +
         '<div class="inline"><input id="xpAmount" inputmode="text" placeholder="Сумма (+ или −)" aria-label="Сумма опыта">' +
           '<button class="btn primary" data-act="xpAdd">Начислить</button></div>' +
-        (W.xpLog.length
-          ? '<div class="btnrow"><button class="btn small" data-act="xpUndo">Отменить последнее</button></div>'
-          : "") +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="xpQuick" data-n="10">+10</button>' +
+          '<button class="btn small" data-act="xpQuick" data-n="50">+50</button>' +
+          '<button class="btn small" data-act="xpQuick" data-n="100">+100</button>' +
+          (W.xpLog.length ? '<button class="btn small" data-act="xpUndo">Отменить последнее</button>' : "") +
+        "</div>" +
         (W.xpLog.length
           ? '<div class="hint">' + W.xpLog.slice(0, 5).map(function (e) {
               const d = new Date(e.t).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
@@ -1124,6 +1127,8 @@
       const input = document.getElementById("xpAmount");
       addXp(input ? input.value : 0);
       if (input) input.value = "";
+    } else if (act === "xpQuick") {
+      addXp(b.dataset.n);
     } else if (act === "xpUndo") {
       undoXp();
     } else if (act === "counterAdd") {
