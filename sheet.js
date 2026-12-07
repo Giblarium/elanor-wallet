@@ -488,8 +488,12 @@
 
     const row = function (it, extra) {
       const url = it.url || itemUrl(it.item);
+      const w = Number(it.weight) || 0;
+      const q = it.qty == null || it.qty === "" ? 1 : Number(it.qty) || 0;
+      const mass = w > 0 && q > 0 ? Math.round(w * q * 100) / 100 + " фнт" : "";
+      const line = [extra, mass].filter(Boolean).join(" · ");
       return '<div class="eqrow"><div><span class="eqname">' + esc(it.item || "") + "</span>" +
-        (extra ? '<div class="hint">' + esc(extra) + "</div>" : "") +
+        (line ? '<div class="hint">' + esc(line) + "</div>" : "") +
         (it.owner ? '<div class="hint">У кого: ' + esc(it.owner) + "</div>" : "") +
         "</div>" +
         (url ? '<a class="linkbtn" href="' + esc(url) + '" target="_blank" rel="noopener" aria-label="Открыть каталог снаряжения">↗</a>' : "") +

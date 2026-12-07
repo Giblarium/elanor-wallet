@@ -254,13 +254,15 @@
   </section>
 
   <section class="wallet-panel" id="tab-treasures">
+    <div id="weightSummary"></div>
+
     <div class="rowhead">
       <h2>Обычные предметы</h2>
       <button class="btn small" data-add="items">+ строка</button>
     </div>
     <div class="card">
       <table id="items"><thead>
-        <tr><th style="width:46%">Предмет</th><th style="width:34%">Заметка</th><th style="width:20%">У кого</th><th style="width:56px"></th><th style="width:30px"></th></tr>
+        <tr><th style="width:32%">Предмет</th><th style="width:12%">Вес</th><th style="width:10%">Кол</th><th style="width:22%">Заметка</th><th style="width:18%">У кого</th><th style="width:52px"></th><th style="width:26px"></th></tr>
       </thead><tbody></tbody><tfoot></tfoot></table>
     </div>
 
@@ -270,7 +272,7 @@
     </div>
     <div class="card">
       <table id="magic"><thead>
-        <tr><th style="width:42%">Предмет</th><th style="width:26%">Эффект</th><th style="width:18%">У кого</th><th style="width:56px"></th><th style="width:30px"></th></tr>
+        <tr><th style="width:30%">Предмет</th><th style="width:12%">Вес</th><th style="width:10%">Кол</th><th style="width:22%">Эффект</th><th style="width:16%">У кого</th><th style="width:52px"></th><th style="width:26px"></th></tr>
       </thead><tbody></tbody><tfoot></tfoot></table>
     </div>
 
@@ -283,6 +285,7 @@
         <tr><th>Предмет</th><th style="width:26%">Оценка, зм</th><th style="width:24%">У кого</th><th style="width:30px"></th></tr>
       </thead><tbody></tbody>
       <tfoot></tfoot></table>
+      <div class="hint">Ценности и драгоценности вес не добавляют.</div>
     </div>
   </section>
 
@@ -392,7 +395,7 @@
 <script>
 const KEY="elanor-wallet-v1";
 const COINS=[["mm","мм"],["sm","см"],["zm","зм"]];
-const STATE_VERSION=1;
+const STATE_VERSION=2;
 const WALLET_SEED=[
   {id:"elanor",name:"Эланор Телперион",role:"носит сам"},
   {id:"party",name:"Партийная касса",role:"общий котёл"}
@@ -421,6 +424,21 @@ function inventorySeed(){
     treasures:(seed.treasures||[]).map(x=>Object.assign({},x))
   };
 }
+function normalizeWeight(r, field){
+  const text=String(r[field]||"");
+  if(r.weight==null||r.weight===""){
+    const m=text.match(/(\d+(?:[.,]\d+)?)\s*фнт/i);
+    if(m){
+      r.weight=parseFloat(m[1].replace(",","."));
+      r[field]=text.replace(/\s*·?\s*\d+(?:[.,]\d+)?\s*фнт/i,"").replace(/\s*·\s*$/,"").trim();
+    }else{
+      r.weight=0;
+    }
+  }else{
+    r.weight=Math.max(0,num(r.weight));
+  }
+  r.qty=(r.qty==null||r.qty==="")?1:Math.max(0,num(r.qty));
+}
 function normalize(s){
   const d=def();
   s.wallets=Array.isArray(s.wallets)&&s.wallets.length?s.wallets:WALLET_SEED.map(seedWallet);
@@ -428,6 +446,8 @@ function normalize(s){
   s.treasures=Array.isArray(s.treasures)?s.treasures:[];
   s.magic=Array.isArray(s.magic)?s.magic:[];
   s.journal=Array.isArray(s.journal)?s.journal:[];
+  s.items.forEach(r=>normalizeWeight(r,"note"));
+  s.magic.forEach(r=>normalizeWeight(r,"effect"));
   s.wallets.forEach(w=>{
     w.coins=Object.assign({mm:0,sm:0,zm:0},w.coins||{});
   });
@@ -505,6 +525,46 @@ function itemUrl(r){
   if(direct)return direct;
   return EQUIP_URL;
 }
+function rowsWeight(rows){
+  return rows.reduce((a,r)=>a+num(r.weight)*(r.qty==null||r.qty===""?1:num(r.qty)),0);
+}
+function weightTotalRow(rows){
+  return `<tr class="totrow"><td>Итого</td><td><b>${fmt(rowsWeight(rows))} фнт</b></td><td colspan="5"></td></tr>`;
+}
+function updateWeightTotals(name){
+  const tf=document.querySelector("#"+name+" tfoot");
+  if(tf) tf.innerHTML=weightTotalRow(state[name]);
+}
+function strengthScore(){
+  const root=window.ELANOR||{};
+  const level=root.levels?root.levels[String(root.current)]:root;
+  const a=((level&&level.abilities)||[]).find(x=>x.key==="str");
+  return a?a.score:10;
+}
+function renderWeight(){
+  const el=document.getElementById("weightSummary");
+  if(!el)return;
+  const total=rowsWeight(state.items)+rowsWeight(state.magic);
+  const str=strengthScore();
+  const cap=str*15;
+  const pct=cap?Math.max(0,Math.min(100,Math.round(total/cap*100))):0;
+  const byOwner={};
+  state.items.concat(state.magic).forEach(r=>{
+    const w=num(r.weight)*(r.qty==null||r.qty===""?1:num(r.qty));
+    if(w>0){
+      const o=r.owner||"Без владельца";
+      byOwner[o]=(byOwner[o]||0)+w;
+    }
+  });
+  const chips=Object.keys(byOwner).map(o=>`<span class="chip">${esc(o)}: ${fmt(byOwner[o])} фнт</span>`).join("");
+  el.innerHTML=`<div class="card">
+    <div class="reshead"><b>Вес имущества</b><span class="muted">${fmt(total)} / ${fmt(cap)} фнт</span></div>
+    <div class="hpbar"><div style="width:${pct}%"></div></div>
+    <div class="hint">Грузоподъёмность: Сила ${str} × 15. Ценности вес не добавляют.</div>
+    ${total>cap?`<div class="hint" style="color:var(--bad)">Перегруз: превышена грузоподъёмность.</div>`:""}
+    ${chips?`<div class="tags" style="margin-top:8px">${chips}</div>`:""}
+  </div>`;
+}
 function renderTable(name){
   const rows=state[name];
   const tb=document.querySelector("#"+name+" tbody");
@@ -512,11 +572,14 @@ function renderTable(name){
   if(name==="items"){
     tb.innerHTML=rows.map((r,i)=>`<tr>
       <td><input data-tbl="items" data-idx="${i}" data-f="item" value="${esc(r.item)}"></td>
+      <td><input inputmode="decimal" data-tbl="items" data-idx="${i}" data-f="weight" value="${num(r.weight)?esc(r.weight):""}" placeholder="0" aria-label="Вес, фнт"></td>
+      <td><input inputmode="numeric" data-tbl="items" data-idx="${i}" data-f="qty" value="${num(r.qty)?esc(r.qty):""}" placeholder="1" aria-label="Количество"></td>
       <td><input data-tbl="items" data-idx="${i}" data-f="note" value="${esc(r.note)}"></td>
       <td>${ownerSelect("items",i,r.owner)}</td>
       <td class="acts"><button class="pickbtn" data-pick="items" data-idx="${i}" aria-label="Выбрать из каталога" title="Выбрать из каталога">⌕</button><a class="linkbtn" href="${esc(itemUrl(r))}" target="_blank" rel="noopener" aria-label="Каталог снаряжения" title="Каталог снаряжения">↗</a></td>
       <td><button class="del" data-del="items" data-idx="${i}">×</button></td></tr>`).join("");
-    tf.innerHTML="";
+    tf.innerHTML=weightTotalRow(rows);
+    renderWeight();
     return;
   }
   if(name==="treasures"){
@@ -530,12 +593,15 @@ function renderTable(name){
   }else if(name==="magic"){
     tb.innerHTML=rows.map((r,i)=>`<tr>
       <td><textarea class="grow" rows="1" data-tbl="magic" data-idx="${i}" data-f="item" placeholder="название">${esc(r.item)}</textarea></td>
+      <td><input inputmode="decimal" data-tbl="magic" data-idx="${i}" data-f="weight" value="${num(r.weight)?esc(r.weight):""}" placeholder="0" aria-label="Вес, фнт"></td>
+      <td><input inputmode="numeric" data-tbl="magic" data-idx="${i}" data-f="qty" value="${num(r.qty)?esc(r.qty):""}" placeholder="1" aria-label="Количество"></td>
       <td><input data-tbl="magic" data-idx="${i}" data-f="effect" value="${esc(r.effect)}"></td>
       <td>${ownerSelect("magic",i,r.owner)}</td>
       <td class="acts"><button class="pickbtn" data-pick="magic" data-idx="${i}" aria-label="Выбрать из каталога" title="Выбрать из каталога">⌕</button><a class="linkbtn" href="${esc(itemUrl(r))}" target="_blank" rel="noopener" aria-label="Каталог снаряжения" title="Каталог снаряжения">↗</a></td>
       <td><button class="del" data-del="magic" data-idx="${i}">×</button></td></tr>`).join("");
-    tf.innerHTML="";
+    tf.innerHTML=weightTotalRow(rows);
     growAll();
+    renderWeight();
   }else{
     tb.innerHTML=rows.map((r,i)=>`<tr>
       <td><input data-tbl="journal" data-idx="${i}" data-f="date" value="${esc(r.date)}"></td>
@@ -561,7 +627,7 @@ function updateTotals(name){
   }
 }
 function renderAll(){
-  renderWallets();renderTable("items");renderTable("treasures");renderTable("magic");renderTable("journal");fillWallets();
+  renderWallets();renderTable("items");renderTable("treasures");renderTable("magic");renderTable("journal");renderWeight();fillWallets();
 }
 function toast(msg,kind){
   const t=document.getElementById("toast");t.textContent=msg;
@@ -615,10 +681,11 @@ document.getElementById("pickList").addEventListener("click",e=>{
   if(!it||!r)return;
   r.item=it.name;
   r.url="";
-  const meta=itemMeta(it);
+  r.weight=it.weight||0;
+  r.qty=1;
   if(pickTable==="items"){
-    if(!String(r.note||"").trim())r.note=meta;
-  }else if(!String(r.effect||"").trim())r.effect=meta;
+    if(!String(r.note||"").trim())r.note=it.price||"";
+  }else if(!String(r.effect||"").trim())r.effect=it.price||"";
   save();renderTable(pickTable);closePick();toast("Предмет выбран");
 });
 
@@ -638,6 +705,10 @@ function onField(e){
       if(a)a.href=itemUrl(r);
     }
     if(t.dataset.tbl==="treasures"||t.dataset.tbl==="journal")updateTotals(t.dataset.tbl);
+    if(t.dataset.tbl==="items"||t.dataset.tbl==="magic"){
+      if(t.dataset.f==="weight"||t.dataset.f==="qty")updateWeightTotals(t.dataset.tbl);
+      if(t.dataset.f==="weight"||t.dataset.f==="qty"||t.dataset.f==="owner")renderWeight();
+    }
     save();
   }
 }
@@ -650,8 +721,8 @@ document.addEventListener("click",e=>{
   if(b.dataset.add){
     const n=b.dataset.add;
     if(n==="treasures")state.treasures.push({item:"",value:"",owner:""});
-    if(n==="items")state.items.push({item:"",note:"",owner:""});
-    if(n==="magic")state.magic.push({item:"",effect:"",owner:""});
+    if(n==="items")state.items.push({item:"",note:"",weight:0,qty:1,owner:""});
+    if(n==="magic")state.magic.push({item:"",effect:"",weight:0,qty:1,owner:""});
     if(n==="journal")state.journal.push({date:"",desc:"",income:"",expense:"",who:""});
     renderTable(n);save();return;
   }
