@@ -3,10 +3,12 @@
 (function () {
   "use strict";
 
-  const D = window.ELANOR;
-  if (!D) return;
+  const ROOT = window.ELANOR;
+  if (!ROOT || !ROOT.levels) return;
 
   const KEY = "elanor-sheet-v1";
+  const LEVELS = Object.keys(ROOT.levels).sort(function (a, b) { return Number(a) - Number(b); });
+  let D = ROOT.levels[String(ROOT.current)];
   const byKey = {};
   D.abilities.forEach(function (a) { byKey[a.key] = a; });
 
@@ -46,7 +48,7 @@
 
   /* ---------- состояние ---------- */
 
-  function defState() {
+  function defSheetState() {
     const s = {
       v: 1,
       hp: { current: D.combat.hpMax, max: D.combat.hpMax, temp: 0 },
@@ -72,8 +74,8 @@
     return s;
   }
 
-  function normalize(raw) {
-    const d = defState();
+  function normalizeSheet(raw) {
+    const d = defSheetState();
     raw = raw && typeof raw === "object" ? raw : {};
     const hp = Object.assign({}, d.hp, raw.hp || {});
     hp.max = Math.max(1, int(hp.max, d.hp.max));
@@ -122,30 +124,171 @@
     return s;
   }
 
-  function load() {
+  function defStore() {
+    return {
+      v: 2,
+      xp: 0,
+      xpLog: [],
+      activeLevel: String(ROOT.current),
+      sheets: {}
+    };
+  }
+
+  /* v1 — плоский лист без уровней; v2 — { xp, xpLog, activeLevel, sheets } */
+  function normalizeStore(raw) {
+    if (!raw || typeof raw !== "object") return normalizeStore(defStore());
+
+    if (raw.v === 2 && raw.sheets && typeof raw.sheets === "object") {
+      const store = defStore();
+      store.xp = Math.max(0, int(raw.xp, 0));
+      store.xpLog = Array.isArray(raw.xpLog)
+        ? raw.xpLog
+            .filter(function (e) { return e && isFinite(Number(e.amount)); })
+            .map(function (e) { return { t: e.t || Date.now(), amount: Number(e.amount) }; })
+            .slice(0, 60)
+        : [];
+      LEVELS.forEach(function (level) {
+        if (!raw.sheets[level]) return;
+        const prev = D;
+        D = ROOT.levels[level];
+        store.sheets[level] = normalizeSheet(raw.sheets[level]);
+        D = prev;
+      });
+      if (!Object.keys(store.sheets).length) {
+        store.sheets[String(ROOT.current)] = defSheetState();
+      }
+      store.activeLevel = store.sheets[String(raw.activeLevel)]
+        ? String(raw.activeLevel)
+        : Object.keys(store.sheets)[0];
+      return store;
+    }
+
+    const level = String(ROOT.current);
+    const store = defStore();
+    store.xp = Math.max(0, int(raw.xp, 0));
+    store.xpLog = [];
+    store.activeLevel = level;
+    store.sheets[level] = normalizeSheet(raw);
+    return store;
+  }
+
+  function loadStore() {
     try {
       const raw = localStorage.getItem(KEY);
-      if (raw) return normalize(JSON.parse(raw));
+      if (raw) return normalizeStore(JSON.parse(raw));
     } catch (e) {}
-    return defState();
+    return normalizeStore(defStore());
   }
 
-  let S = load();
+  let W = loadStore();
+  let S = W.sheets[W.activeLevel];
+  D = ROOT.levels[W.activeLevel];
 
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+    try {
+      W.sheets[W.activeLevel] = S;
+      localStorage.setItem(KEY, JSON.stringify(W));
+    } catch (e) {}
   }
   function setSheetState(next) {
-    S = normalize(next);
+    S = normalizeSheet(next);
+    W.sheets[W.activeLevel] = S;
     save();
     renderAll();
   }
   function resetSheet() {
-    S = defState();
+    S = defSheetState();
+    W.sheets[W.activeLevel] = S;
     save();
     renderAll();
   }
   function getSheetState() { return S; }
+  function getStoreState() { return W; }
+
+  function activateLevel(level) {
+    const key = String(level);
+    if (!ROOT.levels[key]) return false;
+    D = ROOT.levels[key];
+    W.activeLevel = key;
+    if (!W.sheets[key]) W.sheets[key] = defSheetState();
+    S = W.sheets[key];
+    save();
+    renderAll();
+    return true;
+  }
+
+  /* ---------- опыт ---------- */
+
+  function xpLevelOf(xp) {
+    let level = 1;
+    for (let i = 0; i < ROOT.xpTable.length; i++) {
+      if (xp >= ROOT.xpTable[i]) level = i + 1;
+    }
+    return level;
+  }
+  function xpThreshold(level) { return ROOT.xpTable[level - 1] || 0; }
+  function xpNextThreshold(level) { return level < 20 ? ROOT.xpTable[level] : null; }
+
+  function addXp(amount) {
+    const n = int(amount, 0);
+    if (!(n > 0)) { toastSafe("Введите сумму опыта"); return; }
+    W.xp += n;
+    W.xpLog.unshift({ t: Date.now(), amount: n });
+    W.xpLog = W.xpLog.slice(0, 60);
+    save();
+    renderXp();
+    refreshHeader();
+    toastSafe("+" + n.toLocaleString("ru-RU") + " XP");
+  }
+  function undoXp() {
+    const last = W.xpLog.shift();
+    if (!last) { toastSafe("Журнал опыта пуст"); return; }
+    W.xp = Math.max(0, W.xp - last.amount);
+    save();
+    renderXp();
+    refreshHeader();
+    toastSafe("Отменено: −" + last.amount.toLocaleString("ru-RU") + " XP");
+  }
+
+  function renderXp() {
+    const el = document.getElementById("sheetXp");
+    if (!el) return;
+    const level = D.meta.level;
+    const earnedLevel = xpLevelOf(W.xp);
+    const next = xpNextThreshold(level);
+    const base = xpThreshold(level);
+    const pct = next ? clamp(Math.round((100 * (W.xp - base)) / (next - base)), 0, 100) : 100;
+    const rest = next != null ? Math.max(0, next - W.xp) : 0;
+
+    el.innerHTML =
+      '<div class="card">' +
+        '<div class="reshead"><b>Опыт</b><span class="muted">' + level + ' уровень · ' +
+          W.xp.toLocaleString("ru-RU") + (next != null ? " / " + next.toLocaleString("ru-RU") : "") +
+          " XP</span></div>" +
+        (next != null ? '<div class="hpbar"><div style="width:' + pct + '%"></div></div>' : "") +
+        '<div class="hint">' + (next != null
+          ? "До " + (level + 1) + " уровня: " + rest.toLocaleString("ru-RU") + " XP"
+          : "Предел развития достигнут") + "</div>" +
+        (earnedLevel > level
+          ? '<div class="hint" style="color:var(--gold)">Опыта хватает на ' + earnedLevel +
+            " уровень. Лист следующего уровня пока не заведён.</div>"
+          : "") +
+        '<div class="inline"><input id="xpAmount" inputmode="numeric" placeholder="Сколько начислить" aria-label="Сумма опыта">' +
+          '<button class="btn primary" data-act="xpAdd">Начислить</button></div>' +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="xpQuick" data-n="10">+10</button>' +
+          '<button class="btn small" data-act="xpQuick" data-n="50">+50</button>' +
+          '<button class="btn small" data-act="xpQuick" data-n="100">+100</button>' +
+          (W.xpLog.length ? '<button class="btn small" data-act="xpUndo">Отменить последнее</button>' : "") +
+        "</div>" +
+        (W.xpLog.length
+          ? '<div class="hint">' + W.xpLog.slice(0, 5).map(function (e) {
+              const d = new Date(e.t).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+              return d + " · +" + Number(e.amount).toLocaleString("ru-RU");
+            }).join(" &nbsp;·&nbsp; ") + "</div>"
+          : "") +
+      "</div>";
+  }
 
   /* ---------- журнал и кубики ---------- */
 
@@ -218,8 +361,8 @@
       [D.combat.darkvision + " фт", "Тёмное зрение", ""],
       [D.combat.passivePerception, "Пасс. Восприятие", ""],
       [fmt(D.meta.pb), "Бонус мастерства", ""],
-      [D.spells.sources[0].dc, "Сл волшебника", ""],
-      [fmt(D.spells.sources[0].attack), "Атака заклинанием", ""]
+      [D.spells.sources[0].dc + " / " + fmt(D.spells.sources[0].attack), "Волшебник · Инт", ""],
+      [D.spells.sources[1].dc + " / " + fmt(D.spells.sources[1].attack), "Вентру · Хар", ""]
     ];
     return cards.map(function (c) {
       return '<div class="qcard"><div class="qv' + (c[2] ? '" id="' + c[2] : "") + '">' +
@@ -316,6 +459,7 @@
 
     renderEquipment();
     renderCounters();
+    renderXp();
   }
 
   /* ---------- снаряжение из кошелька ---------- */
@@ -651,14 +795,14 @@
     const el = document.getElementById("bloodMain");
     if (!el) return;
     const blood = resById("blood");
-    const feeding = resById("feeding");
+    const dice = S.baneFeed ? Math.max(1, Math.floor(D.feed.dice / 2)) : D.feed.dice;
 
     el.innerHTML =
       '<div class="card hero"><div class="dragonmark">🩸</div><div class="hero-body">' +
         '<div class="hero-name">Кровь и Голод</div>' +
         '<div class="hero-title">Сородич · Вентру</div>' +
         '<div class="hero-meta"><span>Пункты крови не восстанавливаются на отдыхе</span>' +
-        '<span>Кости кормления — только охота или покупка крови</span></div>' +
+        '<span>Кости кормления — пул к6 урона, не ресурс</span></div>' +
       "</div></div>" +
 
       '<div class="card">' +
@@ -673,18 +817,17 @@
       "</div>" +
 
       '<div class="card">' +
-        '<div class="reshead"><b>' + esc(feeding.name) + '</b><span class="muted">' +
-          resAvail(feeding) + "/" + resMax(feeding) + "</span></div>" +
-        pipsHTML(S.res.feeding || 0, resMax(feeding), "res", 'data-id="feeding"') +
+        '<div class="reshead"><b>Кормление</b><span class="muted">' + dice + 'к6 + 2</span></div>' +
         '<div class="btnrow">' +
-          '<button class="btn primary" data-act="feed">Кормление · ' + (S.baneFeed ? "1к6" : "2к6") + " +2</button>" +
-          '<button class="btn small" data-act="feedingRestore">＋ кость кормления</button>' +
+          '<button class="btn primary" data-act="feed">Кормление · ' + dice + 'к6 + 2</button>' +
         "</div>" +
         '<div class="inline" style="margin-top:8px">' +
           '<label class="chipbtn' + (S.baneFeed ? " on" : "") + '" style="cursor:pointer"' +
-            ' data-act="baneFeed">Проклятие Вентру: не «согласный» — 1к6</label>' +
+            ' data-act="baneFeed">Проклятие Вентру: не «согласный» — ' +
+            Math.max(1, Math.floor(D.feed.dice / 2)) + 'к6</label>' +
         "</div>" +
-        '<div class="hint">' + esc(feeding.hint) + " Среднее существо даёт до 3 пунктов крови.</div>" +
+        '<div class="hint">Кости кормления — пул к6 урона Кормления, а не запас использований: доступны при каждом кормлении, но не больше максимума уровня (' +
+          D.feed.dice + 'к6). Среднее существо даёт до 3 пунктов крови.</div>' +
       "</div>" +
 
       '<div class="card">' +
@@ -729,7 +872,8 @@
         ["ХП", S.hp.current + "/" + S.hp.max],
         ["Иниц.", fmt(D.combat.initiative)],
         ["Пасс.", D.combat.passivePerception],
-        ["Кровь", resAvail(blood) + "/" + resMax(blood)]
+        ["Кровь", resAvail(blood) + "/" + resMax(blood)],
+        ["XP", W.xp.toLocaleString("ru-RU")]
       ];
       h.innerHTML = chips.map(function (c) {
         return '<span class="hchip"><b>' + c[1] + "</b> " + c[0] + "</span>";
@@ -752,6 +896,7 @@
     renderCombat();
     renderMagic();
     renderBlood();
+    renderXp();
     refreshHeader();
   }
 
@@ -826,13 +971,10 @@
   }
 
   function feedRoll() {
-    const feeding = resById("feeding");
-    if (resAvail(feeding) <= 0) { toastSafe("Костей кормления не осталось"); return; }
-    const dice = S.baneFeed ? 1 : 2;
+    const dice = S.baneFeed ? Math.max(1, Math.floor(D.feed.dice / 2)) : D.feed.dice;
     const rolls = [];
     for (let i = 0; i < dice; i++) rolls.push(randDie(6));
     const total = rolls.reduce(function (a, b) { return a + b; }, 0) + mod(scoreOf("con"));
-    S.res.feeding = (S.res.feeding || 0) + 1;
     const six = rolls.indexOf(6) >= 0;
     if (six) gainBlood(1);
     pushLog("Кормление: " + dice + "к6 [" + rolls.join(", ") + "] " + fmt(mod(scoreOf("con"))) +
@@ -943,10 +1085,6 @@
       toastSafe("＋1 пункт крови");
     } else if (act === "bloodSpend") {
       if (spendBlood(1)) { commit(); toastSafe("−1 пункт крови"); }
-    } else if (act === "feedingRestore") {
-      const feeding = resById("feeding");
-      S.res.feeding = clamp((S.res.feeding || 0) - 1, 0, resMax(feeding));
-      commit();
     } else if (act === "feed") {
       feedRoll();
     } else if (act === "baneFeed") {
@@ -979,6 +1117,14 @@
       } else {
         toastSafe("Нет пунктов крови");
       }
+    } else if (act === "xpAdd") {
+      const input = document.getElementById("xpAmount");
+      addXp(input ? input.value : 0);
+      if (input) input.value = "";
+    } else if (act === "xpQuick") {
+      addXp(b.dataset.n);
+    } else if (act === "xpUndo") {
+      undoXp();
     } else if (act === "counterAdd") {
       S.counters.push({
         id: "counter-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
@@ -1072,10 +1218,13 @@
     const wallet = window.WalletApp ? window.WalletApp.getState() : null;
     const payload = {
       app: "elanor",
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       wallet: wallet,
-      sheet: S
+      xp: W.xp,
+      xpLog: W.xpLog,
+      activeLevel: W.activeLevel,
+      sheets: W.sheets
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -1099,8 +1248,16 @@
           if (window.WalletApp) window.WalletApp.setState(parsed);
           imported = true;
         }
-        if (parsed && parsed.sheet) {
-          S = normalize(parsed.sheet);
+        if (parsed && parsed.sheets) {
+          W = normalizeStore(parsed);
+          S = W.sheets[W.activeLevel];
+          D = ROOT.levels[W.activeLevel];
+          save();
+          imported = true;
+        } else if (parsed && parsed.sheet) {
+          S = normalizeSheet(parsed.sheet);
+          W.sheets[W.activeLevel] = S;
+          if (parsed.xp != null) W.xp = Math.max(0, int(parsed.xp, 0));
           save();
           imported = true;
         }
@@ -1118,7 +1275,9 @@
   function resetAll(done) {
     if (!confirm("Сбросить лист и кошелёк? Это удалит всё игровое состояние.")) return;
     if (window.WalletApp) window.WalletApp.reset();
-    S = defState();
+    W = normalizeStore(defStore());
+    S = W.sheets[W.activeLevel];
+    D = ROOT.levels[W.activeLevel];
     save();
     renderAll();
     if (done) done();
@@ -1127,7 +1286,9 @@
 
   window.SheetApp = {
     getState: getSheetState,
+    getStore: getStoreState,
     setState: setSheetState,
+    setLevel: activateLevel,
     reset: resetSheet,
     exportAll: exportAll,
     importAll: importAll,

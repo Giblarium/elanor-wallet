@@ -200,6 +200,7 @@
   <section class="tab active" id="tab-sheet">
     <div id="sheetHero"></div>
     <div id="sheetQuick" class="quickgrid"></div>
+    <div id="sheetXp"></div>
     <h2>Характеристики и спасброски</h2>
     <div id="sheetAbilities"></div>
     <h2>Сопротивления и уязвимости</h2>
@@ -411,7 +412,9 @@ function normItem(n){
     .replace(/[–—-]/g,"-").replace(/\s+/g," ");
 }
 function inventorySeed(){
-  const seed=(window.ELANOR&&window.ELANOR.inventorySeed)||{items:[],magic:[],treasures:[]};
+  const root=window.ELANOR||{};
+  const level=root.levels?root.levels[String(root.current)]:root;
+  const seed=(level&&level.inventorySeed)||{items:[],magic:[],treasures:[]};
   return {
     items:(seed.items||[]).map(x=>Object.assign({},x)),
     magic:(seed.magic||[]).map(x=>Object.assign({},x)),
