@@ -248,3 +248,9 @@ details.feat[open] summary{border-bottom:1px solid var(--line);}
 .srcstat{text-align:center;min-width:44px;}
 .subspell{padding:9px 0;border-bottom:1px solid var(--line);}
 .subspell:last-child{border-bottom:none;}
+
+/* ---------- личность ---------- */
+.perline{display:grid;grid-template-columns:104px 1fr;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);}
+.perline:last-of-type{border-bottom:none;}
+.perlabel{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;padding-top:2px;}
+.pertext{font-size:13px;}
