@@ -1,0 +1,1142 @@
+/* Лист персонажа, трекер боя, магия и кровь Эланор.
+   Состояние хранится отдельно от кошелька: ключ elanor-sheet-v1. */
+(function () {
+  "use strict";
+
+  const D = window.ELANOR;
+  if (!D) return;
+
+  const KEY = "elanor-sheet-v1";
+  const byKey = {};
+  D.abilities.forEach(function (a) { byKey[a.key] = a; });
+
+  /* ---------- утилиты ---------- */
+
+  function mod(score) { return Math.floor((score - 10) / 2); }
+  function fmt(n) { return (n >= 0 ? "+" : "\u2212") + Math.abs(n); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function int(v, fallback) {
+    const n = parseInt(v, 10);
+    return isFinite(n) ? n : fallback;
+  }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (m) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m];
+    });
+  }
+  function toastSafe(msg, kind) {
+    if (typeof window.toast === "function") window.toast(msg, kind);
+  }
+  function scoreOf(key) { return byKey[key] ? byKey[key].score : 10; }
+  function saveBonus(key) {
+    return mod(scoreOf(key)) + (D.savesProf.indexOf(key) >= 0 ? D.meta.pb : 0);
+  }
+  function skillBonus(sk) {
+    const pb = D.meta.pb;
+    return mod(scoreOf(sk.ability)) + (sk.prof === 2 ? pb * 2 : sk.prof ? pb : 0);
+  }
+  function resById(id) { return D.resources.filter(function (r) { return r.id === id; })[0]; }
+  function resMax(r) { return r.max === "PB" ? D.meta.pb : r.max; }
+  function resAvail(r) { return resMax(r) - (S.res[r.id] || 0); }
+  function itemUrl(name) {
+    return D.itemLinks[name] || "https://next.dnd.su/equipment/";
+  }
+  function acNow() { return S.mageArmor ? D.combat.acMageArmor : D.combat.ac; }
+  function diceModeNow() { return S.sun ? "dis" : S.diceMode; }
+
+  /* ---------- состояние ---------- */
+
+  function defState() {
+    const s = {
+      v: 1,
+      hp: { current: D.combat.hpMax, max: D.combat.hpMax, temp: 0 },
+      hitDice: { used: 0 },
+      slots: {},
+      res: {},
+      conditions: [],
+      concentration: "",
+      exhaustion: 0,
+      torpor: false,
+      sun: false,
+      mageArmor: false,
+      baneFeed: false,
+      inspiration: false,
+      counters: [],
+      notes: "",
+      log: [],
+      diceMod: "0",
+      diceMode: "normal"
+    };
+    D.spells.slots.forEach(function (sl) { s.slots[sl.level] = 0; });
+    D.resources.forEach(function (r) { s.res[r.id] = 0; });
+    return s;
+  }
+
+  function normalize(raw) {
+    const d = defState();
+    raw = raw && typeof raw === "object" ? raw : {};
+    const hp = Object.assign({}, d.hp, raw.hp || {});
+    hp.max = Math.max(1, int(hp.max, d.hp.max));
+    hp.current = clamp(int(hp.current, hp.max), 0, hp.max);
+    hp.temp = Math.max(0, int(hp.temp, 0));
+
+    const s = {
+      v: 1,
+      hp: hp,
+      hitDice: { used: clamp(int((raw.hitDice || {}).used, 0), 0, D.combat.hitDice.total) },
+      slots: {},
+      res: {},
+      conditions: Array.isArray(raw.conditions)
+        ? raw.conditions.filter(function (c) { return D.conditions.indexOf(c) >= 0; })
+        : [],
+      concentration: typeof raw.concentration === "string" ? raw.concentration : "",
+      exhaustion: clamp(int(raw.exhaustion, 0), 0, 6),
+      torpor: !!raw.torpor,
+      sun: !!raw.sun,
+      mageArmor: !!raw.mageArmor,
+      baneFeed: !!raw.baneFeed,
+      inspiration: !!raw.inspiration,
+      counters: Array.isArray(raw.counters)
+        ? raw.counters.filter(function (c) { return c && typeof c === "object"; }).map(function (c, i) {
+            const maxNum = c.max != null && c.max !== "" ? Number(c.max) : NaN;
+            return {
+              id: typeof c.id === "string" && c.id ? c.id : "counter-" + i,
+              name: typeof c.name === "string" ? c.name : "",
+              value: isFinite(Number(c.value)) ? Number(c.value) : 0,
+              max: isFinite(maxNum) && maxNum > 0 ? maxNum : null
+            };
+          })
+        : [],
+      notes: typeof raw.notes === "string" ? raw.notes : "",
+      log: Array.isArray(raw.log) ? raw.log.slice(0, 40) : [],
+      diceMod: raw.diceMod != null ? String(raw.diceMod) : "0",
+      diceMode: ["normal", "adv", "dis"].indexOf(raw.diceMode) >= 0 ? raw.diceMode : "normal"
+    };
+
+    D.spells.slots.forEach(function (sl) {
+      s.slots[sl.level] = clamp(int((raw.slots || {})[sl.level], 0), 0, sl.max);
+    });
+    D.resources.forEach(function (r) {
+      s.res[r.id] = clamp(int((raw.res || {})[r.id], 0), 0, resMax(r));
+    });
+    return s;
+  }
+
+  function load() {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) return normalize(JSON.parse(raw));
+    } catch (e) {}
+    return defState();
+  }
+
+  let S = load();
+
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+  }
+  function setSheetState(next) {
+    S = normalize(next);
+    save();
+    renderAll();
+  }
+  function resetSheet() {
+    S = defState();
+    save();
+    renderAll();
+  }
+  function getSheetState() { return S; }
+
+  /* ---------- журнал и кубики ---------- */
+
+  function pushLog(text) {
+    S.log.unshift({ t: Date.now(), text: text });
+    if (S.log.length > 40) S.log.length = 40;
+    save();
+    renderLog();
+  }
+  function randDie(sides) { return 1 + Math.floor(Math.random() * sides); }
+  function rollFormula(formula) {
+    const clean = String(formula).replace(/\s/g, "");
+    const m = clean.match(/^(\d*)d(\d+)([+-]\d+)?$/i);
+    if (!m) return null;
+    const count = m[1] ? parseInt(m[1], 10) : 1;
+    const sides = parseInt(m[2], 10);
+    const flat = m[3] ? parseInt(m[3], 10) : 0;
+    const rolls = [];
+    let total = flat;
+    for (let i = 0; i < count; i++) {
+      const r = randDie(sides);
+      rolls.push(r);
+      total += r;
+    }
+    return {
+      total: total,
+      rolls: rolls,
+      detail: count + "к" + sides + " [" + rolls.join(", ") + "]" + (flat ? " " + fmt(flat) : "")
+    };
+  }
+  function rollD20(bonus, label) {
+    const a = randDie(20);
+    const b = randDie(20);
+    const mode = diceModeNow();
+    const die = mode === "adv" ? Math.max(a, b) : mode === "dis" ? Math.min(a, b) : a;
+    const total = die + bonus;
+    const crit = die === 20;
+    const fumble = die === 1;
+    const detail = mode === "normal" ? "к20 " + a : "к20 " + a + "/" + b;
+    const msg = label + " — " + detail + " " + fmt(bonus) + " = " + total +
+      (crit ? " · крит!" : "") + (S.sun && mode === "dis" ? " · на солнце" : "");
+    pushLog(msg);
+    toastSafe(msg, crit ? "crit" : (fumble ? "" : ""));
+    return total;
+  }
+  function rollDamage(formula, label, type) {
+    const r = rollFormula(formula);
+    if (!r) { toastSafe("Не удалось разобрать формулу"); return; }
+    const msg = label + " — " + r.detail + " = " + r.total + (type ? " " + type : "");
+    pushLog(msg);
+    toastSafe(msg);
+  }
+
+  /* ---------- разметка ---------- */
+
+  function pipsHTML(used, max, act, extra) {
+    let h = '<div class="pips">';
+    for (let i = 1; i <= max; i++) {
+      h += '<button class="pip' + (i <= max - used ? " on" : "") + '" data-act="' + act +
+        '" ' + (extra || "") + ' data-n="' + i + '" aria-label="' + i + '"></button>';
+    }
+    return h + "</div>";
+  }
+  function quickHTML() {
+    const cards = [
+      [S.hp.current + "/" + S.hp.max, "Хиты", "quickHp"],
+      [acNow(), "КД", ""],
+      [fmt(D.combat.initiative), "Инициатива", ""],
+      [D.combat.speed + " фт", "Скорость", ""],
+      [D.combat.darkvision + " фт", "Тёмное зрение", ""],
+      [D.combat.passivePerception, "Пасс. Восприятие", ""],
+      [fmt(D.meta.pb), "Бонус мастерства", ""],
+      [D.spells.sources[0].dc, "Сл волшебника", ""],
+      [fmt(D.spells.sources[0].attack), "Атака заклинанием", ""]
+    ];
+    return cards.map(function (c) {
+      return '<div class="qcard"><div class="qv' + (c[2] ? '" id="' + c[2] : "") + '">' +
+        c[0] + '</div><div class="ql">' + c[1] + "</div></div>";
+    }).join("");
+  }
+
+  function renderSheet() {
+    const m = D.meta;
+    const hero = document.getElementById("sheetHero");
+    if (!hero) return;
+    hero.innerHTML =
+      '<div class="card hero">' +
+        '<img class="hero-pic" src="' + m.portrait + '" alt="Портрет Эланор">' +
+        '<div class="hero-body">' +
+          '<div class="hero-name">' + esc(m.name) + "</div>" +
+          '<div class="hero-title">' + esc(m.title) + "</div>" +
+          '<div class="hero-meta">' +
+            "<span>" + esc(m.race) + "</span>" +
+            "<span>" + esc(m.classLine) + "</span>" +
+            "<span>" + esc(m.background) + " · " + esc(m.alignment) + "</span>" +
+          "</div>" +
+          '<div class="tags">' + m.languages.map(function (l) {
+            return '<span class="chip">' + esc(l) + "</span>";
+          }).join("") + "</div>" +
+        "</div>" +
+      "</div>";
+
+    document.getElementById("sheetQuick").innerHTML = quickHTML();
+
+    document.getElementById("sheetAbilities").innerHTML =
+      '<div class="abilgrid">' + D.abilities.map(function (a) {
+        return '<div class="abil card">' +
+          '<div class="an">' + a.name + "</div>" +
+          '<div class="as">' + a.score + "</div>" +
+          '<div class="am">' + fmt(mod(a.score)) + "</div>" +
+          '<button class="rollmini" data-act="save" data-key="' + a.key + '">Спас ' +
+            fmt(saveBonus(a.key)) + "</button>" +
+        "</div>";
+      }).join("") + "</div>";
+
+    const resistances = D.resistances || [];
+    const vulns = D.vulnerabilities || [];
+    document.getElementById("sheetResistances").innerHTML =
+      '<div class="card">' +
+        '<div class="eqtitle">Сопротивление</div>' +
+        (resistances.length
+          ? '<div class="tags">' + resistances.map(function (r) {
+              return '<span class="chip resist">' + esc(r) + "</span>";
+            }).join("") + "</div>"
+          : '<div class="hint">Нет.</div>') +
+        '<div class="eqtitle" style="margin-top:10px">Уязвимости</div>' +
+        (vulns.length
+          ? '<div class="tags">' + vulns.map(function (r) {
+              return '<span class="chip vuln">' + esc(r) + "</span>";
+            }).join("") + "</div>"
+          : '<div class="hint">Нет.</div>') +
+        '<div class="hint" style="margin-top:8px">Вампирская стойкость: автоуспех спасбросков от смерти. Огонь и излучение в 0 ХП или обезглавливание — смерть. Кол в сердце парализует.</div>' +
+      "</div>";
+
+    document.getElementById("sheetSkills").innerHTML =
+      '<div class="card skillbox">' + D.skills.map(function (sk, i) {
+        const badge = sk.prof === 2
+          ? ' <span class="badge gold">Эксперт</span>'
+          : sk.prof ? ' <span class="badge">владение</span>' : "";
+        const adv = sk.adv ? ' <span class="badge gold" title="' + esc(sk.adv) + '">преим.</span>' : "";
+        return '<button class="skillrow" data-act="skill" data-i="' + i + '">' +
+          '<span class="sname">' + sk.name + badge + adv + "</span>" +
+          '<span class="sabil">' + (byKey[sk.ability] ? byKey[sk.ability].short : "") + "</span>" +
+          '<span class="sbonus">' + fmt(skillBonus(sk)) + "</span>" +
+        "</button>";
+      }).join("") + "</div>";
+
+    document.getElementById("sheetFeatures").innerHTML = (function () {
+      const groups = [
+        { id: "background", title: "Предыстория" },
+        { id: "species", title: "Вид" },
+        { id: "feat", title: "Черты" },
+        { id: "class", title: "Сородич" },
+        { id: "subclass", title: "Подкласс · Вентру" },
+        { id: "parallel", title: "Параллельный класс · Волшебник" }
+      ];
+      return groups.map(function (g) {
+        const list = D.features.filter(function (f) { return f.source === g.id; })
+          .sort(function (a, b) { return (a.level || 0) - (b.level || 0); });
+        if (!list.length) return "";
+        return '<h3 class="srcgroup">' + g.title + "</h3>" + list.map(function (f) {
+          return '<details class="card feat"><summary><span>' + esc(f.name) +
+            '</span><span class="tag">' + esc(f.tag) + "</span></summary>" +
+            '<div class="feat-text">' + esc(f.text) + "</div></details>";
+        }).join("");
+      }).join("");
+    })();
+
+    renderEquipment();
+    renderCounters();
+  }
+
+  /* ---------- снаряжение из кошелька ---------- */
+
+  function walletState() {
+    return window.WalletApp ? window.WalletApp.getState() : null;
+  }
+
+  function renderEquipment() {
+    const el = document.getElementById("sheetEquipment");
+    if (!el) return;
+    const W = walletState();
+    if (!W) {
+      el.innerHTML = '<div class="hint">Кошелёк не загружен.</div>';
+      return;
+    }
+    const items = Array.isArray(W.items) ? W.items : [];
+    const magic = Array.isArray(W.magic) ? W.magic : [];
+    const treasures = Array.isArray(W.treasures) ? W.treasures : [];
+
+    const row = function (it, extra) {
+      const url = it.url || itemUrl(it.item);
+      return '<div class="eqrow"><div><span class="eqname">' + esc(it.item || "") + "</span>" +
+        (extra ? '<div class="hint">' + esc(extra) + "</div>" : "") +
+        (it.owner ? '<div class="hint">У кого: ' + esc(it.owner) + "</div>" : "") +
+        "</div>" +
+        (url ? '<a class="linkbtn" href="' + esc(url) + '" target="_blank" rel="noopener" aria-label="Открыть каталог снаряжения">↗</a>' : "") +
+      "</div>";
+    };
+
+    let h = '<div class="card"><div class="eqtitle">Обычные предметы</div>' +
+      (items.length
+        ? items.map(function (it) { return row(it, it.note); }).join("")
+        : '<div class="hint">В кошельке пока пусто.</div>') +
+      '<div class="hint">Редактируется в «Кошельке» → «Ценности» → «Обычные предметы».</div></div>';
+
+    h += '<div class="card"><div class="eqtitle">Магические предметы</div>' +
+      (magic.length
+        ? magic.map(function (it) { return row(it, it.effect); }).join("")
+        : '<div class="hint">Пока нет.</div>') +
+      '<div class="hint">Редактируется в «Кошельке» → «Ценности» → «Магические предметы».</div></div>';
+
+    h += '<div class="card"><div class="eqtitle">Ценности</div>' +
+      (treasures.length
+        ? treasures.map(function (it) {
+            return row(it, it.value ? it.value + " зм" : "");
+          }).join("")
+        : '<div class="hint">Пока нет.</div>') +
+      '<div class="hint">Редактируется в «Кошельке» → «Ценности».</div></div>';
+
+    el.innerHTML = h;
+  }
+
+  function renderCounters() {
+    const el = document.getElementById("sheetCounters");
+    if (!el) return;
+    let h = "";
+    if (!S.counters.length) {
+      h += '<div class="hint">Пока нет счётчиков. Добавь, например «Дни без крови».</div>';
+    }
+    h += S.counters.map(function (c) {
+      const pct = c.max ? Math.max(0, Math.min(100, Math.round((100 * Number(c.value || 0)) / c.max))) : 0;
+      return '<div class="card counter">' +
+        '<div class="countertop"><input data-counter="' + c.id + '" data-field="name" value="' + esc(c.name) +
+          '" placeholder="Название, напр. Дни без крови">' +
+          '<button class="del" data-act="counterRemove" data-id="' + c.id + '" aria-label="Удалить счётчик">×</button></div>' +
+        '<div class="counterrow">' +
+          '<button class="btn small" data-act="counterDec" data-id="' + c.id + '">−1</button>' +
+          '<input inputmode="decimal" data-counter="' + c.id + '" data-field="value" value="' + c.value + '" aria-label="Значение">' +
+          '<button class="btn small" data-act="counterInc" data-id="' + c.id + '">+1</button>' +
+          '<span class="muted">из</span>' +
+          '<input inputmode="decimal" data-counter="' + c.id + '" data-field="max" value="' +
+            (c.max != null ? c.max : "") + '" placeholder="цель" aria-label="Цель">' +
+        "</div>" +
+        (c.max ? '<div class="hpbar small"><div style="width:' + pct + '%"></div></div>' : "") +
+      "</div>";
+    }).join("");
+    h += '<button class="btn small" data-act="counterAdd">＋ счётчик</button>';
+    el.innerHTML = h;
+  }
+
+  function applyCounterField(el) {
+    const id = el.dataset && el.dataset.counter;
+    if (!id) return false;
+    const c = S.counters.filter(function (x) { return x.id === id; })[0];
+    if (!c) return true;
+    const f = el.dataset.field;
+    if (f === "name") c.name = el.value;
+    else if (f === "value") c.value = isFinite(Number(el.value)) ? Number(el.value) : 0;
+    else if (f === "max") {
+      const n = Number(el.value);
+      c.max = isFinite(n) && n > 0 ? n : null;
+    }
+    save();
+    return true;
+  }
+
+  function renderSpecialActions() {
+    const el = document.getElementById("combatSpecial");
+    if (!el) return;
+    const groups = [
+      { id: "action", title: "Действия" },
+      { id: "bonus", title: "Бонусные действия" },
+      { id: "reaction", title: "Реакции" }
+    ];
+    el.innerHTML = groups.map(function (g) {
+      const list = D.specialActions.filter(function (a) { return a.kind === g.id; });
+      if (!list.length) return "";
+      return '<h3 class="srcgroup">' + g.title + "</h3>" + list.map(function (a) {
+        return '<div class="card atk">' +
+          '<div class="atkhead"><b>' + esc(a.name) + '</b><span class="tag">' + esc(a.source) + "</span></div>" +
+          '<div class="spelltext">' + esc(a.text) + "</div>" +
+          '<div class="btnrow">' +
+            (a.heal ? '<button class="btn small" data-act="bloodHeal" data-heal="' + a.heal +
+              '">Потратить кровь · ' + a.heal.replace("d", "к") + "</button>" : "") +
+            (a.note ? '<span class="muted" style="align-self:center">' + esc(a.note) + "</span>" : "") +
+          "</div>" +
+        "</div>";
+      }).join("");
+    }).join("");
+  }
+
+  function renderCombat() {
+    const main = document.getElementById("combatMain");
+    if (!main) return;
+    const curHp = S.hp.current;
+    const maxHp = S.hp.max;
+    const pct = maxHp ? Math.round((100 * curHp) / maxHp) : 0;
+
+    main.innerHTML =
+      (S.torpor
+        ? '<div class="card warn"><b>Торпор:</b> 1 ХП, Бессознательный. Выход — потратить пункт крови. ' +
+          '<button class="btn small" data-act="torporOff">Потратить кровь</button></div>'
+        : "") +
+      (S.sun
+        ? '<div class="card warn"><b>На солнце:</b> помеха на все Тесты к20 (скидки нет). ' +
+          '<button class="btn small" data-act="sun">Уйти в тень</button></div>'
+        : "") +
+      '<div class="card hpcard">' +
+        '<div class="hpline"><span>Хиты</span>' +
+          '<span class="hpbig">' + curHp + " / " + maxHp + "</span></div>" +
+        '<div class="hpbar"><div style="width:' + pct + '%"></div></div>' +
+        '<div class="hpctl">' +
+          '<button class="btn" data-act="hp" data-d="-5">−5</button>' +
+          '<button class="btn" data-act="hp" data-d="-1">−1</button>' +
+          '<input data-sfield="hpCurrent" inputmode="numeric" value="' + curHp + '" aria-label="Текущие хиты">' +
+          '<button class="btn" data-act="hp" data-d="1">+1</button>' +
+          '<button class="btn" data-act="hp" data-d="5">+5</button>' +
+        "</div>" +
+        '<div class="inline"><span>Временные</span>' +
+        '<input data-sfield="temp" inputmode="numeric" value="' + S.hp.temp + '" style="max-width:90px" aria-label="Временные хиты">' +
+        '<span>Максимум</span>' +
+        '<input data-sfield="hpMax" inputmode="numeric" value="' + S.hp.max + '" style="max-width:90px" aria-label="Максимум хитов"></div>' +
+      "</div>" +
+
+      '<div class="btnrow">' +
+        '<button class="btn" data-act="restShort">Короткий отдых</button>' +
+        '<button class="btn primary" data-act="restLong">Длинный отдых</button>' +
+      "</div>" +
+
+      '<div class="card">' +
+        '<div class="reshead"><b>Кости хитов</b><span class="muted">осталось ' +
+          (D.combat.hitDice.total - S.hitDice.used) + " из " + D.combat.hitDice.total +
+          " · к" + D.combat.hitDice.die + "</span></div>" +
+        '<button class="btn small" data-act="hitdie">Потратить к' + D.combat.hitDice.die + "</button>" +
+        '<div class="hint">Длинный отдых возвращает все кости хитов. Короткий сам по себе ничего не восстанавливает.</div>' +
+      "</div>" +
+
+      '<div class="card">' +
+        '<div class="reshead"><b>Состояние</b>' +
+          '<span class="muted">истощение ' + S.exhaustion + " / 6</span></div>" +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="exh" data-d="-1">Истощение −1</button>' +
+          '<button class="btn small" data-act="exh" data-d="1">Истощение +1</button>' +
+          '<button class="btn small' + (S.inspiration ? " primary" : "") + '" data-act="insp">' +
+            (S.inspiration ? "Вдохновение есть" : "Вдохновения нет") + "</button>" +
+        "</div>" +
+        '<div class="btnrow">' +
+          '<button class="btn small' + (S.sun ? " primary" : "") + '" data-act="sun">' +
+            (S.sun ? "На солнце" : "Солнце") + "</button>" +
+          '<button class="btn small' + (S.mageArmor ? " primary" : "") + '" data-act="mageArmor">Доспехи мага · 16 КД</button>' +
+        "</div>" +
+        '<div class="field" style="margin-top:10px"><label>Концентрация</label>' +
+          '<input data-sinput="concentration" value="' + esc(S.concentration) + '" placeholder="напр. Внушение"></div>' +
+        '<div class="chips">' + D.conditions.map(function (c) {
+          return '<button class="chipbtn' + (S.conditions.indexOf(c) >= 0 ? " on" : "") +
+            '" data-act="cond" data-cond="' + esc(c) + '">' + esc(c) + "</button>";
+        }).join("") + "</div>" +
+      "</div>" +
+
+      '<div class="card"><div class="field" style="margin-bottom:0"><label>Заметки к бою</label>' +
+        '<textarea data-sinput="notes" rows="3" placeholder="Заметки, эффекты, зацепки">' + esc(S.notes) + "</textarea></div></div>";
+
+    document.getElementById("combatResources").innerHTML = D.resources.map(function (r) {
+      const max = resMax(r);
+      return '<div class="rescard card">' +
+        '<div class="reshead"><b>' + esc(r.name) + '</b><span class="muted">' +
+          resAvail(r) + "/" + max + "</span></div>" +
+        pipsHTML(S.res[r.id] || 0, max, "res", 'data-id="' + r.id + '"') +
+        '<div class="hint">' + esc(r.hint) + "</div>" +
+      "</div>";
+    }).join("");
+
+    document.getElementById("combatAttacks").innerHTML = D.attacks.map(function (a) {
+      return '<div class="card atk">' +
+        '<div class="atkhead"><b>' + esc(a.name) + "</b>" +
+          '<span class="muted">' + fmt(a.hit) + " · " + a.dmg.replace("d", "к") + " " + esc(a.type) + "</span></div>" +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="atkHit" data-hit="' + a.hit +
+            '" data-name="' + esc(a.name) + '">Атака ' + fmt(a.hit) + "</button>" +
+          '<button class="btn small" data-act="atkDmg" data-dmg="' + a.dmg +
+            '" data-type="' + esc(a.type) + '" data-name="' + esc(a.name) + '">Урон ' +
+            a.dmg.replace("d", "к") + "</button>" +
+        "</div>" +
+        (a.note ? '<div class="hint">' + esc(a.note) + "</div>" : "") +
+      "</div>";
+    }).join("");
+
+    renderSpecialActions();
+
+    const modeBtn = function (mode, label) {
+      return '<button class="' + (S.diceMode === mode ? "active" : "") + '" data-act="mode" data-mode="' +
+        mode + '">' + label + "</button>";
+    };
+    document.getElementById("combatDice").innerHTML =
+      '<div class="card no-print">' +
+        '<div class="dicegrid">' + [4, 6, 8, 10, 12, 20, 100].map(function (s) {
+          return '<button class="btn small" data-act="die" data-sides="' + s + '">к' + s + "</button>";
+        }).join("") + "</div>" +
+        '<div class="inline" style="margin-top:10px"><span>Модификатор</span>' +
+          '<input data-sfield="diceMod" inputmode="numeric" value="' + esc(S.diceMod) + '" style="max-width:80px" aria-label="Модификатор броска">' +
+        "</div>" +
+        '<div class="seg3">' + modeBtn("normal", "Обычный") + modeBtn("adv", "Преим.") + modeBtn("dis", "Помеха") + "</div>" +
+        '<button class="btn primary block" data-act="d20" style="margin-top:8px">Бросок к20 ' +
+          fmt(int(S.diceMod, 0)) + "</button>" +
+        '<div class="hint">' + (S.sun
+          ? "На солнце действует помеха — переключатель преимущества игнорируется."
+          : "Преимущество и помеха действуют на к20: навыки, спасброски, атаки.") + "</div>" +
+      "</div>";
+
+    renderLog();
+  }
+
+  function renderLog() {
+    const el = document.getElementById("combatLog");
+    if (!el) return;
+    if (!S.log.length) {
+      el.innerHTML = '<div class="hint">Пока пусто.</div>';
+      return;
+    }
+    el.innerHTML = '<div class="card logbox no-print">' + S.log.map(function (e) {
+      const t = new Date(e.t).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      return '<div class="logrow"><span class="logt">' + t + "</span><span>" + esc(e.text) + "</span></div>";
+    }).join("") + '</div><button class="btn small no-print" data-act="clearLog">Очистить журнал</button>';
+  }
+
+  function sourceOf(sp) { return D.spells.sources.filter(function (s) { return s.id === sp.source; })[0]; }
+
+  function renderMagic() {
+    const top = document.getElementById("magicTop");
+    if (!top) return;
+    top.innerHTML =
+      '<div class="card">' +
+        D.spells.sources.map(function (src) {
+          return '<div class="srcline"><div><b>' + esc(src.name) + '</b>' +
+            '<div class="hint">' + esc(src.note) + "</div></div>" +
+            '<div class="srcstat"><div class="qv">' + src.dc + '</div><div class="ql">Сл</div></div>' +
+            '<div class="srcstat"><div class="qv">' + fmt(src.attack) + '</div><div class="ql">Атака</div></div>' +
+            '<div class="srcstat"><div class="qv small">' + esc(src.ability) + '</div><div class="ql">Хар.</div></div>' +
+          "</div>";
+        }).join("") +
+      "</div>" +
+      D.spells.slots.map(function (sl) {
+        const used = S.slots[sl.level] || 0;
+        return '<div class="card slotcard"><div class="reshead"><b>Ячейки ' + sl.level +
+          ' круга</b><span class="muted">' + (sl.max - used) + "/" + sl.max + "</span></div>" +
+          pipsHTML(used, sl.max, "slot", 'data-level="' + sl.level + '"') + "</div>";
+      }).join("");
+
+    const slotBtn = function (i, lvl) {
+      const slot = D.spells.slots.filter(function (s) { return s.level === lvl; })[0];
+      if (!slot) return "";
+      const avail = slot.max - (S.slots[lvl] || 0);
+      return '<button class="btn small" data-act="cast" data-i="' + i + '" data-slot="' + lvl + '"' +
+        (avail ? "" : " disabled") + ">Ячейка " + lvl + " · " + avail + "/" + slot.max + "</button>";
+    };
+
+    document.getElementById("magicList").innerHTML = D.spells.list.map(function (sp, i) {
+      const src = sourceOf(sp);
+      const buttons = [];
+      if (sp.free) {
+        const fr = resById(sp.free);
+        const freeAvail = fr ? resAvail(fr) : 0;
+        buttons.push('<button class="btn small" data-act="castFree" data-i="' + i + '"' +
+          (freeAvail ? "" : " disabled") + ">Бесплатно" + (freeAvail ? "" : " · 0") + "</button>");
+      } else if (sp.level === 0) {
+        buttons.push('<button class="btn small" data-act="cast" data-i="' + i + '">Сотворить</button>');
+      } else {
+        buttons.push(slotBtn(i, sp.level));
+      }
+      return '<div class="card spell">' +
+        '<div class="spellhead"><b>' + esc(sp.name) + '</b><span class="tag">' +
+          (sp.level === 0 ? "заговор" : sp.level + " круг") + " · " + esc(src ? src.name : "") + "</span></div>" +
+        '<div class="tags">' + sp.tags.map(function (t) {
+          return '<span class="chip">' + esc(t) + "</span>";
+        }).join("") + "</div>" +
+        '<div class="spelltext">' + esc(sp.text) + "</div>" +
+        '<div class="btnrow">' + buttons.join("") + "</div>" +
+      "</div>";
+    }).join("");
+
+    document.getElementById("magicExtra").innerHTML =
+      '<div class="card"><div class="eqtitle">Заговоры</div>' +
+        D.spells.cantrips.map(function (c) {
+          return '<div class="subspell"><div class="spellhead"><b>' + esc(c.name) + '</b><span class="tag">заговор</span></div>' +
+            '<div class="tags">' + c.tags.map(function (t) {
+              return '<span class="chip">' + esc(t) + "</span>";
+            }).join("") + "</div>" +
+            '<div class="spelltext">' + esc(c.text) + "</div></div>";
+        }).join("") +
+      "</div>" +
+      '<div class="card"><div class="eqtitle">Книга заклинаний · только ритуалом</div>' +
+        D.spells.bookOnly.map(function (b) {
+          return '<div class="subspell"><div class="spellhead"><b>' + esc(b.name) + '</b><span class="tag">' +
+            esc(b.tags.join(" · ")) + "</span></div>" +
+            '<div class="spelltext">' + esc(b.text) + "</div></div>";
+        }).join("") +
+        '<div class="hint">Знаток ритуалов: можно сотворять ритуалом без подготовки.</div>' +
+      "</div>";
+  }
+
+  function renderBlood() {
+    const el = document.getElementById("bloodMain");
+    if (!el) return;
+    const blood = resById("blood");
+    const feeding = resById("feeding");
+
+    el.innerHTML =
+      '<div class="card hero"><div class="dragonmark">🩸</div><div class="hero-body">' +
+        '<div class="hero-name">Кровь и Голод</div>' +
+        '<div class="hero-title">Сородич · Вентру</div>' +
+        '<div class="hero-meta"><span>Пункты крови не восстанавливаются на отдыхе</span>' +
+        '<span>Кости кормления — только охота или покупка крови</span></div>' +
+      "</div></div>" +
+
+      '<div class="card">' +
+        '<div class="reshead"><b>Пункты крови</b><span class="muted">' +
+          resAvail(blood) + "/" + resMax(blood) + "</span></div>" +
+        pipsHTML(S.res.blood || 0, resMax(blood), "res", 'data-id="blood"') +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="bloodGain">＋ пункт крови</button>' +
+          '<button class="btn small" data-act="bloodSpend">− пункт крови</button>' +
+        "</div>" +
+        '<div class="hint">' + esc(blood.hint) + "</div>" +
+      "</div>" +
+
+      '<div class="card">' +
+        '<div class="reshead"><b>' + esc(feeding.name) + '</b><span class="muted">' +
+          resAvail(feeding) + "/" + resMax(feeding) + "</span></div>" +
+        pipsHTML(S.res.feeding || 0, resMax(feeding), "res", 'data-id="feeding"') +
+        '<div class="btnrow">' +
+          '<button class="btn primary" data-act="feed">Кормление · ' + (S.baneFeed ? "1к6" : "2к6") + " +2</button>" +
+          '<button class="btn small" data-act="feedingRestore">＋ кость кормления</button>' +
+        "</div>" +
+        '<div class="inline" style="margin-top:8px">' +
+          '<label class="chipbtn' + (S.baneFeed ? " on" : "") + '" style="cursor:pointer"' +
+            ' data-act="baneFeed">Проклятие Вентру: не «согласный» — 1к6</label>' +
+        "</div>" +
+        '<div class="hint">' + esc(feeding.hint) + " Среднее существо даёт до 3 пунктов крови.</div>" +
+      "</div>" +
+
+      '<div class="card">' +
+        '<div class="reshead"><b>Торпор</b><span class="tag ' + (S.torpor ? "cooling" : "") + '">' +
+          (S.torpor ? "активен" : "нет") + "</span></div>" +
+        '<div class="hint">При 6 степенях истощения вы не умираете: 1 ХП, Бессознательный, пока не потратите пункт крови.</div>' +
+        '<div class="btnrow">' +
+          '<button class="btn small" data-act="torpor">' + (S.torpor ? "Выйти из торпора" : "Войти в торпор") + "</button>" +
+        "</div>" +
+      "</div>" +
+
+      '<h2 class="srcgroup">Слабости</h2>' +
+      '<div class="card">' +
+        '<div class="chips">' +
+          '<button class="chipbtn' + (S.sun ? " on" : "") + '" data-act="sun">Слабость к солнцу</button>' +
+          '<span class="chip vuln">Уязвимость: огонь</span>' +
+          '<span class="chip vuln">Уязвимость: излучение</span>' +
+          '<span class="chip">Кровоядность: 1 кровь в день</span>' +
+          '<span class="chip">Кол в сердце</span>' +
+          '<span class="chip">Нежить: не стареет</span>' +
+        "</div>" +
+        '<div class="hint">На солнечном свету — помеха на все Тесты к20. Ежедневно тратится 1 пункт крови (Средний размер).</div>' +
+      "</div>" +
+
+      '<h2 class="srcgroup">Фамильяр</h2>' +
+      '<div class="card">' +
+        '<div class="spellhead"><b>' + esc(D.familiar.name) + '</b><span class="tag">' + esc(D.familiar.type) + "</span></div>" +
+        '<div class="hero-meta"><span>' + esc(D.familiar.size) + " · " + esc(D.familiar.speed) + "</span>" +
+        "<span>" + esc(D.familiar.senses) + "</span></div>" +
+        '<div class="spelltext">' + esc(D.familiar.text) + "</div>" +
+        '<div class="hint">' + esc(D.familiar.mechanics) + "</div>" +
+      "</div>" +
+      '<div class="card warn">' + esc(D.familiar.hook) + "</div>";
+  }
+
+  function refreshHeader() {
+    const h = document.getElementById("hStats");
+    if (h) {
+      const blood = resById("blood");
+      const chips = [
+        ["КД", acNow()],
+        ["ХП", S.hp.current + "/" + S.hp.max],
+        ["Иниц.", fmt(D.combat.initiative)],
+        ["Пасс.", D.combat.passivePerception],
+        ["Кровь", resAvail(blood) + "/" + resMax(blood)]
+      ];
+      h.innerHTML = chips.map(function (c) {
+        return '<span class="hchip"><b>' + c[1] + "</b> " + c[0] + "</span>";
+      }).join("");
+    }
+    const q = document.getElementById("sheetQuick");
+    if (q) q.innerHTML = quickHTML();
+  }
+
+  function commit() {
+    save();
+    refreshHeader();
+    renderCombat();
+    renderMagic();
+    renderBlood();
+  }
+
+  function renderAll() {
+    renderSheet();
+    renderCombat();
+    renderMagic();
+    renderBlood();
+    refreshHeader();
+  }
+
+  /* ---------- действия ---------- */
+
+  function applyHp(delta) {
+    if (delta < 0) {
+      let dmg = -delta;
+      const absorbed = Math.min(S.hp.temp, dmg);
+      S.hp.temp -= absorbed;
+      dmg -= absorbed;
+      S.hp.current = clamp(S.hp.current - dmg, 0, S.hp.max);
+    } else {
+      S.hp.current = clamp(S.hp.current + delta, 0, S.hp.max);
+    }
+  }
+
+  function spendHitDie() {
+    const hd = D.combat.hitDice;
+    if (S.hitDice.used >= hd.total) { toastSafe("Кости хитов закончились"); return; }
+    const r = randDie(hd.die);
+    const heal = Math.max(0, r + mod(scoreOf("con")));
+    S.hitDice.used += 1;
+    S.hp.current = clamp(S.hp.current + heal, 0, S.hp.max);
+    pushLog("Кость хитов к" + hd.die + ": " + r + " " + fmt(mod(scoreOf("con"))) +
+      " = " + heal + " хитов");
+    toastSafe("Восстановлено " + heal + " хитов");
+  }
+
+  function resetResources(kind) {
+    D.resources.forEach(function (r) {
+      if (r.reset === kind) S.res[r.id] = 0;
+    });
+  }
+
+  function longRest() {
+    const blood = resById("blood");
+    if (resAvail(blood) <= 0) {
+      toastSafe("Нет пунктов крови: отдых не даёт пользы");
+      return;
+    }
+    S.hp.current = S.hp.max;
+    S.hp.temp = 0;
+    S.hitDice.used = 0;
+    D.spells.slots.forEach(function (sl) { S.slots[sl.level] = 0; });
+    resetResources("short");
+    resetResources("long");
+    S.concentration = "";
+    S.exhaustion = Math.max(0, S.exhaustion - 1);
+    pushLog("Длинный отдых: хиты, ячейки и ресурсы восстановлены (кроме крови и костей кормления)");
+    commit();
+    toastSafe("Длинный отдых завершён");
+  }
+
+  function shortRest() {
+    resetResources("short");
+    pushLog("Короткий отдых: восстановлены ресурсы короткого отдыха");
+    commit();
+    toastSafe("Короткий отдых: потрать кости хитов, если нужно");
+  }
+
+  function spendBlood(n) {
+    const blood = resById("blood");
+    if (resAvail(blood) < n) { toastSafe("Не хватает пунктов крови"); return false; }
+    S.res.blood = (S.res.blood || 0) + n;
+    return true;
+  }
+
+  function gainBlood(n) {
+    const blood = resById("blood");
+    S.res.blood = clamp((S.res.blood || 0) - n, 0, resMax(blood));
+  }
+
+  function feedRoll() {
+    const feeding = resById("feeding");
+    if (resAvail(feeding) <= 0) { toastSafe("Костей кормления не осталось"); return; }
+    const dice = S.baneFeed ? 1 : 2;
+    const rolls = [];
+    for (let i = 0; i < dice; i++) rolls.push(randDie(6));
+    const total = rolls.reduce(function (a, b) { return a + b; }, 0) + mod(scoreOf("con"));
+    S.res.feeding = (S.res.feeding || 0) + 1;
+    const six = rolls.indexOf(6) >= 0;
+    if (six) gainBlood(1);
+    pushLog("Кормление: " + dice + "к6 [" + rolls.join(", ") + "] " + fmt(mod(scoreOf("con"))) +
+      " = " + total + " некротического; максимум хитов цели −" + total +
+      (six ? " · 6 на кости: +1 кровь" : ""));
+    commit();
+    toastSafe("Кормление: " + total + (six ? " · +1 кровь" : ""));
+  }
+
+  function bloodHeal(formula) {
+    if (!spendBlood(1)) return;
+    const r = rollFormula(formula || "1d10+3");
+    S.hp.current = clamp(S.hp.current + r.total, 0, S.hp.max);
+    pushLog("Сила крови: −1 пункт, лечение " + r.detail + " = " + r.total);
+    commit();
+    toastSafe("Восстановлено " + r.total + " хитов");
+  }
+
+  function castSpell(i, free) {
+    const sp = D.spells.list[i];
+    if (!sp) return;
+    if (free) {
+      const r = resById(sp.free);
+      if (!r || resAvail(r) <= 0) { toastSafe("Бесплатные использования закончились"); return; }
+      S.res[r.id] = (S.res[r.id] || 0) + 1;
+      pushLog("Без ячейки: " + sp.name + " (Сл " + (sourceOf(sp) ? sourceOf(sp).dc : 11) + ")");
+      commit();
+      toastSafe("Применено без ячейки");
+      return;
+    }
+    if (!sp.level) {
+      pushLog("Заговор: " + sp.name);
+      renderLog();
+      toastSafe("Заговор сотворён");
+      return;
+    }
+    const slot = D.spells.slots.filter(function (sl) { return sl.level === sp.level; })[0];
+    if (!slot) { toastSafe("Нет ячейки " + sp.level + " круга"); return; }
+    if ((S.slots[sp.level] || 0) >= slot.max) { toastSafe("Нет свободных ячеек " + sp.level + " круга"); return; }
+    S.slots[sp.level] = (S.slots[sp.level] || 0) + 1;
+    pushLog("Ячейка " + sp.level + " круга: " + sp.name);
+    commit();
+    toastSafe("Потрачена ячейка " + sp.level + " круга");
+  }
+
+  document.addEventListener("click", function (e) {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const act = b.dataset.act;
+
+    if (act === "hp") {
+      applyHp(int(b.dataset.d, 0));
+      commit();
+    } else if (act === "hitdie") {
+      spendHitDie();
+      commit();
+    } else if (act === "restShort") {
+      shortRest();
+    } else if (act === "restLong") {
+      longRest();
+    } else if (act === "exh") {
+      S.exhaustion = clamp(S.exhaustion + int(b.dataset.d, 0), 0, 6);
+      if (S.exhaustion >= 6) {
+        S.torpor = true;
+        S.hp.current = Math.min(S.hp.current, 1);
+        pushLog("Истощение 6: торпор — 1 ХП, Бессознательный");
+      }
+      commit();
+    } else if (act === "insp") {
+      S.inspiration = !S.inspiration;
+      commit();
+    } else if (act === "cond") {
+      const c = b.dataset.cond;
+      const i = S.conditions.indexOf(c);
+      if (i >= 0) S.conditions.splice(i, 1); else S.conditions.push(c);
+      commit();
+    } else if (act === "res") {
+      const r = resById(b.dataset.id);
+      if (!r) return;
+      const max = resMax(r);
+      const used = S.res[r.id] || 0;
+      const avail = max - used;
+      const n = int(b.dataset.n, 1);
+      S.res[r.id] = n <= avail ? max - (n - 1) : max - n;
+      commit();
+    } else if (act === "slot") {
+      const level = int(b.dataset.level, 1);
+      const slot = D.spells.slots.filter(function (sl) { return sl.level === level; })[0];
+      if (!slot) return;
+      const used = S.slots[level] || 0;
+      const avail = slot.max - used;
+      const n = int(b.dataset.n, 1);
+      S.slots[level] = n <= avail ? slot.max - (n - 1) : slot.max - n;
+      commit();
+    } else if (act === "cast") {
+      castSpell(int(b.dataset.i, 0), false);
+    } else if (act === "castFree") {
+      castSpell(int(b.dataset.i, 0), true);
+    } else if (act === "atkHit") {
+      rollD20(int(b.dataset.hit, 0), "Атака: " + b.dataset.name);
+    } else if (act === "atkDmg") {
+      rollDamage(b.dataset.dmg, "Урон: " + b.dataset.name, b.dataset.type);
+    } else if (act === "bloodHeal") {
+      bloodHeal(b.dataset.heal);
+    } else if (act === "bloodGain") {
+      gainBlood(1);
+      commit();
+      toastSafe("＋1 пункт крови");
+    } else if (act === "bloodSpend") {
+      if (spendBlood(1)) { commit(); toastSafe("−1 пункт крови"); }
+    } else if (act === "feedingRestore") {
+      const feeding = resById("feeding");
+      S.res.feeding = clamp((S.res.feeding || 0) - 1, 0, resMax(feeding));
+      commit();
+    } else if (act === "feed") {
+      feedRoll();
+    } else if (act === "baneFeed") {
+      S.baneFeed = !S.baneFeed;
+      commit();
+    } else if (act === "sun") {
+      S.sun = !S.sun;
+      commit();
+      toastSafe(S.sun ? "На солнце: помеха на к20" : "Тень: обычные броски");
+    } else if (act === "mageArmor") {
+      S.mageArmor = !S.mageArmor;
+      commit();
+    } else if (act === "torpor") {
+      S.torpor = !S.torpor;
+      if (S.torpor) {
+        S.hp.current = Math.min(S.hp.current, 1);
+        pushLog("Торпор: 1 ХП, Бессознательный");
+      } else if (spendBlood(1)) {
+        pushLog("Выход из торпора: −1 пункт крови");
+      } else {
+        S.torpor = true;
+        toastSafe("Для выхода нужен пункт крови");
+      }
+      commit();
+    } else if (act === "torporOff") {
+      if (spendBlood(1)) {
+        S.torpor = false;
+        pushLog("Выход из торпора: −1 пункт крови");
+        commit();
+      } else {
+        toastSafe("Нет пунктов крови");
+      }
+    } else if (act === "counterAdd") {
+      S.counters.push({
+        id: "counter-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+        name: "", value: 0, max: null
+      });
+      save();
+      renderCounters();
+    } else if (act === "counterRemove") {
+      S.counters = S.counters.filter(function (c) { return c.id !== b.dataset.id; });
+      save();
+      renderCounters();
+    } else if (act === "counterInc") {
+      const c = S.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
+      if (c) { c.value = Math.max(0, Number(c.value || 0) + 1); save(); renderCounters(); }
+    } else if (act === "counterDec") {
+      const c = S.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
+      if (c) { c.value = Math.max(0, Number(c.value || 0) - 1); save(); renderCounters(); }
+    } else if (act === "save") {
+      const key = b.dataset.key;
+      rollD20(saveBonus(key), "Спасбросок " + (byKey[key] ? byKey[key].name : key));
+    } else if (act === "skill") {
+      const sk = D.skills[int(b.dataset.i, 0)];
+      if (sk) {
+        const bonus = skillBonus(sk);
+        if (sk.adv && !S.sun) {
+          const r1 = randDie(20), r2 = randDie(20);
+          const die = Math.max(r1, r2);
+          const total = die + bonus;
+          const msg = sk.name + " (преим.) — к20 " + r1 + "/" + r2 + " " + fmt(bonus) + " = " + total +
+            (die === 20 ? " · крит!" : "");
+          pushLog(msg);
+          toastSafe(msg, die === 20 ? "crit" : "");
+        } else {
+          rollD20(bonus, sk.name);
+        }
+      }
+    } else if (act === "die") {
+      const sides = int(b.dataset.sides, 20);
+      if (sides === 20) {
+        rollD20(int(S.diceMod, 0), "к20");
+      } else {
+        const r = randDie(sides);
+        pushLog("к" + sides + ": " + r);
+        toastSafe("к" + sides + ": " + r);
+      }
+    } else if (act === "d20") {
+      rollD20(int(S.diceMod, 0), "к20");
+    } else if (act === "mode") {
+      S.diceMode = b.dataset.mode;
+      save();
+      renderCombat();
+    } else if (act === "clearLog") {
+      S.log = [];
+      save();
+      renderLog();
+    }
+  });
+
+  document.addEventListener("change", function (e) {
+    if (applyCounterField(e.target)) { renderCounters(); return; }
+    const f = e.target.dataset && e.target.dataset.sfield;
+    if (!f) return;
+    if (f === "hpCurrent") {
+      S.hp.current = clamp(int(e.target.value, 0), 0, S.hp.max);
+      commit();
+    } else if (f === "hpMax") {
+      S.hp.max = Math.max(1, int(e.target.value, S.hp.max));
+      S.hp.current = clamp(S.hp.current, 0, S.hp.max);
+      commit();
+    } else if (f === "temp") {
+      S.hp.temp = Math.max(0, int(e.target.value, 0));
+      commit();
+    } else if (f === "diceMod") {
+      S.diceMod = e.target.value;
+      save();
+      renderCombat();
+    }
+  });
+
+  document.addEventListener("input", function (e) {
+    if (applyCounterField(e.target)) return;
+    const f = e.target.dataset && e.target.dataset.sinput;
+    if (!f) return;
+    if (f === "notes") { S.notes = e.target.value; save(); }
+    if (f === "concentration") { S.concentration = e.target.value; save(); }
+  });
+
+  /* ---------- экспорт, импорт, сброс ---------- */
+
+  function exportAll() {
+    const wallet = window.WalletApp ? window.WalletApp.getState() : null;
+    const payload = {
+      app: "elanor",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      wallet: wallet,
+      sheet: S
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "elanor-" + new Date().toISOString().slice(0, 10) + ".json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toastSafe("Файл сохранён");
+  }
+
+  function importAll(file, done) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const parsed = JSON.parse(reader.result);
+        let imported = false;
+        if (parsed && parsed.wallet && window.WalletApp) {
+          window.WalletApp.setState(parsed.wallet);
+          imported = true;
+        } else if (parsed && (parsed.wallets || parsed.items)) {
+          if (window.WalletApp) window.WalletApp.setState(parsed);
+          imported = true;
+        }
+        if (parsed && parsed.sheet) {
+          S = normalize(parsed.sheet);
+          save();
+          imported = true;
+        }
+        if (!imported) { toastSafe("В файле нет данных приложения"); return; }
+        renderAll();
+        if (done) done();
+        toastSafe("Импортировано");
+      } catch (err) {
+        toastSafe("Ошибка файла");
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function resetAll(done) {
+    if (!confirm("Сбросить лист и кошелёк? Это удалит всё игровое состояние.")) return;
+    if (window.WalletApp) window.WalletApp.reset();
+    S = defState();
+    save();
+    renderAll();
+    if (done) done();
+    toastSafe("Всё сброшено");
+  }
+
+  window.SheetApp = {
+    getState: getSheetState,
+    setState: setSheetState,
+    reset: resetSheet,
+    exportAll: exportAll,
+    importAll: importAll,
+    resetAll: resetAll,
+    refreshEquipment: renderEquipment
+  };
+
+  window.addEventListener("elanor:wallet-changed", renderEquipment);
+
+  renderAll();
+  if (typeof window.switchTab === "function") window.switchTab("sheet");
+})();
