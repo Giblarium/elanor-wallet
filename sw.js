@@ -1,4 +1,4 @@
-const CACHE = "elanor-app-v11";
+const CACHE = "elanor-app-v12";
 const ASSETS = [
   "./",
   "./index.html",
