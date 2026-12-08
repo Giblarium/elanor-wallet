@@ -841,7 +841,8 @@
         '<div class="tags">' + sp.tags.map(function (t) {
           return '<span class="chip">' + esc(t) + "</span>";
         }).join("") + "</div>" +
-        '<div class="hint">Компоненты: ' + esc(sp.components || "—") + "</div>" +
+        '<div class="hint"' + (/зм/.test(sp.components || "") ? ' style="color:var(--gold)"' : "") +
+          '>Компоненты: ' + esc(sp.components || "—") + "</div>" +
         '<div class="spelltext">' + esc(sp.text) + "</div>" +
         '<div class="btnrow">' + buttons.join("") + "</div>" +
       "</div>";
@@ -854,7 +855,8 @@
             '<div class="tags">' + c.tags.map(function (t) {
               return '<span class="chip">' + esc(t) + "</span>";
             }).join("") + "</div>" +
-            '<div class="hint">Компоненты: ' + esc(c.components || "—") + "</div>" +
+            '<div class="hint"' + (/зм/.test(c.components || "") ? ' style="color:var(--gold)"' : "") +
+              '>Компоненты: ' + esc(c.components || "—") + "</div>" +
             '<div class="spelltext">' + esc(c.text) + "</div></div>";
         }).join("") +
       "</div>" +
