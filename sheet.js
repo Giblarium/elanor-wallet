@@ -384,7 +384,7 @@
       [acNow(), "КД", ""],
       [fmt(D.combat.initiative), "Инициатива", ""],
       [D.combat.speed + " фт", "Скорость", ""],
-      [D.combat.darkvision + " фт", "Тёмное зрение", ""],
+      [D.combat.darkvision + " / " + D.combat.blindsight, "Тёмное / слепое, фт", ""],
       [D.combat.passivePerception, "Пасс. Восприятие", ""],
       [fmt(D.meta.pb), "Бонус мастерства", ""],
       [D.spells.sources[0].dc + " / " + fmt(D.spells.sources[0].attack), "Волшебник · Инт", ""],
@@ -448,6 +448,11 @@
               return '<span class="chip vuln">' + esc(r) + "</span>";
             }).join("") + "</div>"
           : '<div class="hint">Нет.</div>') +
+        '<div class="eqtitle" style="margin-top:10px">Чувства</div>' +
+        '<div class="tags">' +
+          '<span class="chip">Тёмное зрение ' + D.combat.darkvision + " фт</span>" +
+          '<span class="chip">Слепое зрение ' + D.combat.blindsight + " фт · Обострённые чувства</span>" +
+        "</div>" +
         '<div class="hint" style="margin-top:8px">Вампирская стойкость: автоуспех спасбросков от смерти. Огонь и излучение в 0 ХП или обезглавливание — смерть. Кол в сердце парализует.</div>' +
       "</div>";
 

@@ -65,6 +65,7 @@ window.ELANOR = {
         initiative: 3,
         speed: 35,
         darkvision: 60,
+        blindsight: 30,
         passivePerception: 13,
         spellDC: 11,
         spellAttack: 3,
