@@ -797,6 +797,9 @@
             '<div class="srcstat"><div class="qv small">' + esc(src.ability) + '</div><div class="ql">Хар.</div></div>' +
           "</div>";
         }).join("") +
+        '<div class="hint" style="margin-top:6px">Подготовлено: ' +
+          D.spells.list.filter(function (s) { return s.prepared; }).length + " / " +
+          D.spells.preparedLimit + ". Ритуалы можно сотворять без подготовки.</div>" +
       "</div>" +
       D.spells.slots.map(function (sl) {
         const used = S.slots[sl.level] || 0;
@@ -816,11 +819,16 @@
     document.getElementById("magicList").innerHTML = D.spells.list.map(function (sp, i) {
       const src = sourceOf(sp);
       const buttons = [];
+      const badges = [];
+      if (sp.prepared) badges.push('<span class="badge gold">подготовлено</span>');
+      if (sp.ritual) badges.push('<span class="badge">ритуал</span>');
       if (sp.free) {
         const fr = resById(sp.free);
         const freeAvail = fr ? resAvail(fr) : 0;
         buttons.push('<button class="btn small" data-act="castFree" data-i="' + i + '"' +
           (freeAvail ? "" : " disabled") + ">Бесплатно" + (freeAvail ? "" : " · 0") + "</button>");
+      } else if (sp.ritual) {
+        buttons.push('<button class="btn small" data-act="castRitual" data-i="' + i + '">Ритуал</button>');
       } else if (sp.level === 0) {
         buttons.push('<button class="btn small" data-act="cast" data-i="' + i + '">Сотворить</button>');
       } else {
@@ -829,6 +837,7 @@
       return '<div class="card spell">' +
         '<div class="spellhead"><b>' + esc(sp.name) + '</b><span class="tag">' +
           (sp.level === 0 ? "заговор" : sp.level + " круг") + " · " + esc(src ? src.name : "") + "</span></div>" +
+        (badges.length ? '<div class="tags">' + badges.join(" ") + "</div>" : "") +
         '<div class="tags">' + sp.tags.map(function (t) {
           return '<span class="chip">' + esc(t) + "</span>";
         }).join("") + "</div>" +
@@ -847,14 +856,7 @@
             '<div class="spelltext">' + esc(c.text) + "</div></div>";
         }).join("") +
       "</div>" +
-      '<div class="card"><div class="eqtitle">Книга заклинаний · только ритуалом</div>' +
-        D.spells.bookOnly.map(function (b) {
-          return '<div class="subspell"><div class="spellhead"><b>' + esc(b.name) + '</b><span class="tag">' +
-            esc(b.tags.join(" · ")) + "</span></div>" +
-            '<div class="spelltext">' + esc(b.text) + "</div></div>";
-        }).join("") +
-        '<div class="hint">Знаток ритуалов: можно сотворять ритуалом без подготовки.</div>' +
-      "</div>";
+      '<div class="card"><div class="hint">Ритуалы отмечены в списке заклинаний. «Знаток ритуалов» позволяет сотворять их без подготовки и без ячейки.</div></div>';
   }
 
   function renderBlood() {
@@ -1137,6 +1139,11 @@
       commit();
     } else if (act === "cast") {
       castSpell(int(b.dataset.i, 0), false);
+    } else if (act === "castRitual") {
+      const sp = D.spells.list[int(b.dataset.i, 0)];
+      if (!sp) return;
+      pushLog("Ритуал: " + sp.name + " (без ячейки)");
+      toastSafe("Ритуал: " + sp.name);
     } else if (act === "castFree") {
       castSpell(int(b.dataset.i, 0), true);
     } else if (act === "atkHit") {
