@@ -29,6 +29,7 @@
   border:1px solid var(--line);border-radius:20px;padding:1px 6px;vertical-align:middle;
 }
 .badge.gold{color:var(--gold);border-color:#5c4a22;}
+.badge.bad{color:var(--bad);border-color:#6a3a3a;}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
 .chipbtn{
   background:var(--panel2);border:1px solid var(--line);color:var(--dim);

@@ -452,13 +452,22 @@
       "</div>";
 
     document.getElementById("sheetSkills").innerHTML =
-      '<div class="card skillbox">' + D.skills.map(function (sk, i) {
+      '<div class="card skillbox">' +
+      (S.sun
+        ? '<div class="hint" style="padding:8px 2px 4px">На солнце: помеха на все проверки; у Восприятия и Проницательности она гасится преимуществом.</div>'
+        : "") +
+      D.skills.map(function (sk, i) {
         const badge = sk.prof === 2
           ? ' <span class="badge gold">Эксперт</span>'
           : sk.prof ? ' <span class="badge">владение</span>' : "";
         const adv = sk.adv ? ' <span class="badge gold" title="' + esc(sk.adv) + '">преим.</span>' : "";
+        const sunBadge = S.sun
+          ? (sk.adv
+              ? ' <span class="badge gold" title="Преимущество и помеха на солнце взаимно гасятся">☀ гасится</span>'
+              : ' <span class="badge bad" title="На солнце: помеха на проверку">☀ помеха</span>')
+          : "";
         return '<button class="skillrow" data-act="skill" data-i="' + i + '">' +
-          '<span class="sname">' + sk.name + badge + adv + "</span>" +
+          '<span class="sname">' + sk.name + badge + adv + sunBadge + "</span>" +
           '<span class="sabil">' + (byKey[sk.ability] ? byKey[sk.ability].short : "") + "</span>" +
           '<span class="sbonus">' + fmt(skillBonus(sk)) + "</span>" +
         "</button>";
@@ -1144,6 +1153,7 @@
       commit();
     } else if (act === "sun") {
       S.sun = !S.sun;
+      renderSheet();
       commit();
       toastSafe(S.sun ? "На солнце: помеха на к20" : "Тень: обычные броски");
     } else if (act === "mageArmor") {
