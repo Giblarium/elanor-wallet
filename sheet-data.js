@@ -34,6 +34,7 @@ window.ELANOR = {
       ],
 
       savesProf: ["con", "cha"],
+      savesAdv: ["wis"],
 
       skills: [
         { name: "Атлетика", en: "athletics", ability: "str", prof: 0 },

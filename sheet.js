@@ -44,7 +44,6 @@
     return D.itemLinks[name] || "https://next.dnd.su/equipment/";
   }
   function acNow() { return S.mageArmor ? D.combat.acMageArmor : D.combat.ac; }
-  function diceModeNow() { return S.sun ? "dis" : S.diceMode; }
 
   /* ---------- состояние ---------- */
 
@@ -333,17 +332,30 @@
       detail: count + "к" + sides + " [" + rolls.join(", ") + "]" + (flat ? " " + fmt(flat) : "")
     };
   }
-  function rollD20(bonus, label) {
+  function rollMode(opts) {
+    const extraAdv = !!(opts && opts.adv);
+    const extraDis = !!(opts && opts.dis);
+    const hasAdv = S.diceMode === "adv" || extraAdv;
+    const hasDis = S.diceMode === "dis" || S.sun || extraDis;
+    if (hasAdv && hasDis) return "normal";
+    if (hasAdv) return "adv";
+    if (hasDis) return "dis";
+    return "normal";
+  }
+  function rollD20(bonus, label, opts) {
+    const mode = rollMode(opts);
     const a = randDie(20);
-    const b = randDie(20);
-    const mode = diceModeNow();
+    const b = mode === "normal" ? a : randDie(20);
     const die = mode === "adv" ? Math.max(a, b) : mode === "dis" ? Math.min(a, b) : a;
     const total = die + bonus;
     const crit = die === 20;
     const fumble = die === 1;
     const detail = mode === "normal" ? "к20 " + a : "к20 " + a + "/" + b;
+    const hasAdv = S.diceMode === "adv" || !!(opts && opts.adv);
+    const hasDis = S.diceMode === "dis" || S.sun || !!(opts && opts.dis);
+    const note = hasAdv && hasDis ? " · преим./помеха" : (S.sun && mode === "dis" ? " · на солнце" : "");
     const msg = label + " — " + detail + " " + fmt(bonus) + " = " + total +
-      (crit ? " · крит!" : "") + (S.sun && mode === "dis" ? " · на солнце" : "");
+      (crit ? " · крит!" : "") + note;
     pushLog(msg);
     toastSafe(msg, crit ? "crit" : (fumble ? "" : ""));
     return total;
@@ -409,12 +421,14 @@
 
     document.getElementById("sheetAbilities").innerHTML =
       '<div class="abilgrid">' + D.abilities.map(function (a) {
+        const adv = (D.savesAdv || []).indexOf(a.key) >= 0;
         return '<div class="abil card">' +
           '<div class="an">' + a.name + "</div>" +
           '<div class="as">' + a.score + "</div>" +
           '<div class="am">' + fmt(mod(a.score)) + "</div>" +
-          '<button class="rollmini" data-act="save" data-key="' + a.key + '">Спас ' +
-            fmt(saveBonus(a.key)) + "</button>" +
+          '<button class="rollmini" data-act="save" data-key="' + a.key + '"' +
+            (adv ? ' title="Преимущество"' : "") + ">Спас " +
+            fmt(saveBonus(a.key)) + (adv ? " ⬢" : "") + "</button>" +
         "</div>";
       }).join("") + "</div>";
 
@@ -633,7 +647,7 @@
           '<button class="btn small" data-act="torporOff">Потратить кровь</button></div>'
         : "") +
       (S.sun
-        ? '<div class="card warn"><b>На солнце:</b> помеха на все Тесты к20 (скидки нет). ' +
+        ? '<div class="card warn"><b>На солнце:</b> помеха на все Тесты к20; преимущество и помеха гасятся — бросается один к20. ' +
           '<button class="btn small" data-act="sun">Уйти в тень</button></div>'
         : "") +
       '<div class="card hpcard">' +
@@ -734,7 +748,7 @@
         '<button class="btn primary block" data-act="d20" style="margin-top:8px">Бросок к20 ' +
           fmt(int(S.diceMod, 0)) + "</button>" +
         '<div class="hint">' + (S.sun
-          ? "На солнце действует помеха — переключатель преимущества игнорируется."
+          ? "На солнце помеха; если есть преимущество — взаимогашение и один к20."
           : "Преимущество и помеха действуют на к20: навыки, спасброски, атаки.") + "</div>" +
       "</div>";
 
@@ -1182,23 +1196,12 @@
       if (c) { c.value = Math.max(0, Number(c.value || 0) - 1); save(); renderCounters(); }
     } else if (act === "save") {
       const key = b.dataset.key;
-      rollD20(saveBonus(key), "Спасбросок " + (byKey[key] ? byKey[key].name : key));
+      rollD20(saveBonus(key), "Спасбросок " + (byKey[key] ? byKey[key].name : key), {
+        adv: (D.savesAdv || []).indexOf(key) >= 0
+      });
     } else if (act === "skill") {
       const sk = D.skills[int(b.dataset.i, 0)];
-      if (sk) {
-        const bonus = skillBonus(sk);
-        if (sk.adv && !S.sun) {
-          const r1 = randDie(20), r2 = randDie(20);
-          const die = Math.max(r1, r2);
-          const total = die + bonus;
-          const msg = sk.name + " (преим.) — к20 " + r1 + "/" + r2 + " " + fmt(bonus) + " = " + total +
-            (die === 20 ? " · крит!" : "");
-          pushLog(msg);
-          toastSafe(msg, die === 20 ? "crit" : "");
-        } else {
-          rollD20(bonus, sk.name);
-        }
-      }
+      if (sk) rollD20(skillBonus(sk), sk.name, { adv: !!sk.adv });
     } else if (act === "die") {
       const sides = int(b.dataset.sides, 20);
       if (sides === 20) {
