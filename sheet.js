@@ -444,6 +444,31 @@
     }).join("");
   }
 
+  /* ---------- умения и черты ---------- */
+
+  function featById(id) {
+    return D.features.filter(function (f) { return f.id === id; })[0] || null;
+  }
+
+  function openFeat(id) {
+    const card = document.getElementById("feat-" + id);
+    if (!card) return;
+    card.open = true;
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  function featureHTML(f) {
+    const feat = featById(f.ref);
+    const link = f.ref && feat
+      ? '<button class="btn small featref" data-act="featOpen" data-feat="' + esc(f.ref) + '">' +
+        "Черты › " + esc(feat.name) + "</button>"
+      : "";
+    return '<details class="card feat"' + (f.id ? ' id="feat-' + esc(f.id) + '"' : "") +
+      "><summary><span>" + esc(f.name) +
+      '</span><span class="tag">' + esc(f.tag) + "</span></summary>" +
+      '<div class="feat-text">' + esc(f.text) + link + "</div></details>";
+  }
+
   function renderSheet() {
     const m = D.meta;
     const hero = document.getElementById("sheetHero");
@@ -539,11 +564,7 @@
         const list = D.features.filter(function (f) { return f.source === g.id; })
           .sort(function (a, b) { return (a.level || 0) - (b.level || 0); });
         if (!list.length) return "";
-        return '<h3 class="srcgroup">' + g.title + "</h3>" + list.map(function (f) {
-          return '<details class="card feat"><summary><span>' + esc(f.name) +
-            '</span><span class="tag">' + esc(f.tag) + "</span></summary>" +
-            '<div class="feat-text">' + esc(f.text) + "</div></details>";
-        }).join("");
+        return '<h3 class="srcgroup">' + g.title + "</h3>" + list.map(featureHTML).join("");
       }).join("");
     })();
 
@@ -737,9 +758,9 @@
       '<div class="card">' +
         '<div class="reshead"><b>Кости хитов</b><span class="muted">осталось ' +
           (D.combat.hitDice.total - S.hitDice.used) + " из " + D.combat.hitDice.total +
-          " · к" + D.combat.hitDice.die + "</span></div>" +
-        '<button class="btn small" data-act="hitdie">Потратить к' + D.combat.hitDice.die + "</button>" +
-        '<div class="hint">Длинный отдых возвращает все кости хитов. Короткий сам по себе ничего не восстанавливает.</div>' +
+          " · " + hitDiceLabel() + "</span></div>" +
+        '<button class="btn small" data-act="hitdie">Потратить ' + hitDieNextLabel() + "</button>" +
+        '<div class="hint">Длинный отдых возвращает все кости хитов. Короткий сам по себе ничего не восстанавливает. На уровнях параллельного класса кость — Волшебника (к6).</div>' +
       "</div>" +
 
       '<div class="card">' +
@@ -1034,14 +1055,43 @@
     }
   }
 
+  /* ---------- кости хитов ---------- */
+
+  /* Пул может быть смешанным: 3к10 + 1к6 на 4 уровне (кость 4 ур. — Волшебника).
+     Тратим от мелкой к крупной, поэтому очередь строится по возрастанию кости. */
+  function hitDieQueue() {
+    const pool = (D.combat.hitDice.pool || []).slice().sort(function (a, b) { return a.die - b.die; });
+    const q = [];
+    pool.forEach(function (b) {
+      for (let i = 0; i < b.count; i++) q.push(b.die);
+    });
+    return q;
+  }
+
+  function hitDiceLabel() {
+    const pool = (D.combat.hitDice.pool || []).slice().sort(function (a, b) { return b.die - a.die; });
+    return pool.map(function (b) { return b.count + "к" + b.die; }).join(" + ");
+  }
+
+  function nextHitDie() {
+    const q = hitDieQueue();
+    return S.hitDice.used < q.length ? q[S.hitDice.used] : null;
+  }
+
+  function hitDieNextLabel() {
+    const die = nextHitDie();
+    return die ? "к" + die : "кость хитов";
+  }
+
   function spendHitDie() {
-    const hd = D.combat.hitDice;
-    if (S.hitDice.used >= hd.total) { toastSafe("Кости хитов закончились"); return; }
-    const r = randDie(hd.die);
+    const q = hitDieQueue();
+    const die = nextHitDie();
+    if (!die) { toastSafe("Кости хитов закончились"); return; }
+    const r = randDie(die);
     const heal = Math.max(0, r + mod(scoreOf("con")));
-    S.hitDice.used += 1;
+    S.hitDice.used = Math.min(q.length, S.hitDice.used + 1);
     S.hp.current = clamp(S.hp.current + heal, 0, S.hp.max);
-    pushLog("Кость хитов к" + hd.die + ": " + r + " " + fmt(mod(scoreOf("con"))) +
+    pushLog("Кость хитов к" + die + ": " + r + " " + fmt(mod(scoreOf("con"))) +
       " = " + heal + " хитов");
     toastSafe("Восстановлено " + heal + " хитов");
   }
@@ -1253,6 +1303,8 @@
       undoXp();
     } else if (act === "levelGo") {
       switchLevel(b.dataset.level);
+    } else if (act === "featOpen") {
+      openFeat(b.dataset.feat);
     } else if (act === "counterAdd") {
       S.counters.push({
         id: "counter-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),

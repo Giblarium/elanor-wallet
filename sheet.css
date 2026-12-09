@@ -127,6 +127,8 @@ details.feat summary:after{content:"+";color:var(--dim);font-weight:400;margin-l
 details.feat[open] summary:after{content:"−";}
 details.feat[open] summary{border-bottom:1px solid var(--line);}
 .feat-text{padding:10px 12px 12px;font-size:13px;color:var(--ink);}
+.feat-text .featref{display:block;margin-top:10px;}
+details.feat:target{border-color:var(--gold);}
 
 .eqtitle{font-weight:600;color:var(--accent);font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px;}
 .eqrow{
