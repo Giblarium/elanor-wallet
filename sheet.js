@@ -62,7 +62,6 @@
       mageArmor: false,
       baneFeed: false,
       inspiration: false,
-      counters: [],
       notes: "",
       log: [],
       diceMod: "0",
@@ -71,6 +70,22 @@
     D.spells.slots.forEach(function (sl) { s.slots[sl.level] = 0; });
     D.resources.forEach(function (r) { s.res[r.id] = 0; });
     return s;
+  }
+
+  /* Счётчики принадлежат персонажу, а не листу уровня: живут в store. */
+  function normalizeCounters(list) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter(function (c) { return c && typeof c === "object"; })
+      .map(function (c, i) {
+        const maxNum = c.max != null && c.max !== "" ? Number(c.max) : NaN;
+        return {
+          id: typeof c.id === "string" && c.id ? c.id : "counter-" + i,
+          name: typeof c.name === "string" ? c.name : "",
+          value: isFinite(Number(c.value)) ? Number(c.value) : 0,
+          max: isFinite(maxNum) && maxNum > 0 ? maxNum : null
+        };
+      });
   }
 
   function normalizeSheet(raw) {
@@ -97,17 +112,6 @@
       mageArmor: !!raw.mageArmor,
       baneFeed: !!raw.baneFeed,
       inspiration: !!raw.inspiration,
-      counters: Array.isArray(raw.counters)
-        ? raw.counters.filter(function (c) { return c && typeof c === "object"; }).map(function (c, i) {
-            const maxNum = c.max != null && c.max !== "" ? Number(c.max) : NaN;
-            return {
-              id: typeof c.id === "string" && c.id ? c.id : "counter-" + i,
-              name: typeof c.name === "string" ? c.name : "",
-              value: isFinite(Number(c.value)) ? Number(c.value) : 0,
-              max: isFinite(maxNum) && maxNum > 0 ? maxNum : null
-            };
-          })
-        : [],
       notes: typeof raw.notes === "string" ? raw.notes : "",
       log: Array.isArray(raw.log) ? raw.log.slice(0, 40) : [],
       diceMod: raw.diceMod != null ? String(raw.diceMod) : "0",
@@ -129,11 +133,12 @@
       xp: 0,
       xpLog: [],
       activeLevel: String(ROOT.current),
+      counters: [],
       sheets: {}
     };
   }
 
-  /* v1 — плоский лист без уровней; v2 — { xp, xpLog, activeLevel, sheets } */
+  /* v1 — плоский лист без уровней; v2 — { xp, xpLog, activeLevel, counters, sheets } */
   function normalizeStore(raw) {
     if (!raw || typeof raw !== "object") return normalizeStore(defStore());
 
@@ -146,6 +151,22 @@
             .map(function (e) { return { t: e.t || Date.now(), amount: Number(e.amount) }; })
             .slice(0, 60)
         : [];
+      /* Счётчики раньше хранились в листе уровня — переносим их к персонажу.
+         Если в старом сохранении они были в разных листах, берём лист, открытый
+         последним, иначе первый непустой. */
+      if (Array.isArray(raw.counters)) {
+        store.counters = normalizeCounters(raw.counters);
+      } else {
+        const order = [String(raw.activeLevel)].concat(
+          Object.keys(raw.sheets).filter(function (k) { return k !== String(raw.activeLevel); })
+        );
+        let legacy = [];
+        for (let i = 0; i < order.length && !legacy.length; i++) {
+          const sh = raw.sheets[order[i]];
+          if (sh && Array.isArray(sh.counters)) legacy = sh.counters;
+        }
+        store.counters = normalizeCounters(legacy);
+      }
       LEVELS.forEach(function (level) {
         if (!raw.sheets[level]) return;
         const prev = D;
@@ -167,6 +188,7 @@
     store.xp = Math.max(0, int(raw.xp, 0));
     store.xpLog = [];
     store.activeLevel = level;
+    store.counters = normalizeCounters(raw.counters);
     store.sheets[level] = normalizeSheet(raw);
     return store;
   }
@@ -652,10 +674,10 @@
     const el = document.getElementById("sheetCounters");
     if (!el) return;
     let h = "";
-    if (!S.counters.length) {
+    if (!W.counters.length) {
       h += '<div class="hint">Пока нет счётчиков. Добавь, например «Дни без крови».</div>';
     }
-    h += S.counters.map(function (c) {
+    h += W.counters.map(function (c) {
       const pct = c.max ? Math.max(0, Math.min(100, Math.round((100 * Number(c.value || 0)) / c.max))) : 0;
       return '<div class="card counter">' +
         '<div class="countertop"><input data-counter="' + c.id + '" data-field="name" value="' + esc(c.name) +
@@ -679,7 +701,7 @@
   function applyCounterField(el) {
     const id = el.dataset && el.dataset.counter;
     if (!id) return false;
-    const c = S.counters.filter(function (x) { return x.id === id; })[0];
+    const c = W.counters.filter(function (x) { return x.id === id; })[0];
     if (!c) return true;
     const f = el.dataset.field;
     if (f === "name") c.name = el.value;
@@ -1306,21 +1328,21 @@
     } else if (act === "featOpen") {
       openFeat(b.dataset.feat);
     } else if (act === "counterAdd") {
-      S.counters.push({
+      W.counters.push({
         id: "counter-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
         name: "", value: 0, max: null
       });
       save();
       renderCounters();
     } else if (act === "counterRemove") {
-      S.counters = S.counters.filter(function (c) { return c.id !== b.dataset.id; });
+      W.counters = W.counters.filter(function (c) { return c.id !== b.dataset.id; });
       save();
       renderCounters();
     } else if (act === "counterInc") {
-      const c = S.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
+      const c = W.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
       if (c) { c.value = Math.max(0, Number(c.value || 0) + 1); save(); renderCounters(); }
     } else if (act === "counterDec") {
-      const c = S.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
+      const c = W.counters.filter(function (x) { return x.id === b.dataset.id; })[0];
       if (c) { c.value = Math.max(0, Number(c.value || 0) - 1); save(); renderCounters(); }
     } else if (act === "save") {
       const key = b.dataset.key;
