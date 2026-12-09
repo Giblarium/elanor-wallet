@@ -239,6 +239,22 @@ details.feat[open] summary{border-bottom:1px solid var(--line);}
   .hero-pic{width:78px;height:78px;}
 }
 
+/* ---------- смена уровня в «Опыте» ---------- */
+.lvlswitch{
+  display:flex;align-items:center;gap:8px;margin:10px 0 8px;
+  padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);
+}
+.lvlswitch .btn{flex:0 0 auto;padding:6px 12px;}
+.lvlswitch .btn[disabled]{opacity:.4;}
+.lvlcur{flex:1;text-align:center;font-size:12.5px;color:var(--dim);}
+.lvlcur b{color:var(--ink);font-size:14px;}
+.lvlhist{display:flex;gap:6px;margin-top:10px;}
+.lvlpill{
+  background:var(--panel2);border:1px solid var(--line);color:var(--dim);
+  border-radius:20px;padding:3px 10px;font:inherit;font-size:11.5px;cursor:pointer;
+}
+.lvlpill:hover{border-color:var(--gold);color:var(--ink);}
+
 /* ---------- источники магии ---------- */
 .srcline{
   display:grid;grid-template-columns:1fr auto auto auto;gap:10px;align-items:center;

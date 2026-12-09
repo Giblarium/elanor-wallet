@@ -233,6 +233,10 @@
     }
     return level;
   }
+  /* Самый старший уровень, для которого заведён лист. */
+  function highestSheet() {
+    return LEVELS.length ? LEVELS[LEVELS.length - 1] : null;
+  }
   function xpThreshold(level) { return ROOT.xpTable[level - 1] || 0; }
   function xpNextThreshold(level) { return level < 20 ? ROOT.xpTable[level] : null; }
 
@@ -261,6 +265,47 @@
       Math.abs(last.amount).toLocaleString("ru-RU") + " XP");
   }
 
+  /* ---------- переключение уровней ---------- */
+
+  /* Вниз — свободно, вверх — только если опыта хватает на порог этого уровня. */
+  function switchLevel(key) {
+    if (!ROOT.levels[String(key)]) return false;
+    if (Number(key) > Number(W.activeLevel) && W.xp < xpThreshold(int(key, 1))) {
+      toastSafe("До " + key + " уровня нужно " +
+        xpThreshold(int(key, 1)).toLocaleString("ru-RU") + " XP");
+      return false;
+    }
+    return activateLevel(key);
+  }
+
+  function levelPanelHTML() {
+    if (LEVELS.length < 2) return "";
+    const cur = String(W.activeLevel);
+    const below = LEVELS.filter(function (k) { return Number(k) < Number(cur); });
+    const above = LEVELS.filter(function (k) { return Number(k) > Number(cur); });
+    const ready = above.filter(function (k) { return W.xp >= xpThreshold(int(k, 1)); });
+
+    /* Вверх — только при достаточном опыте. Без этого показываем только архив прошлых листов. */
+    if (!ready.length) {
+      return below.length
+        ? '<div class="lvlhist">' + below.map(function (k) {
+            return '<button class="lvlpill" data-act="levelGo" data-level="' + k +
+              '" title="Открыть лист ' + k + ' уровня">Лист ' + k + " ур.</button>";
+          }).join("") + "</div>"
+        : "";
+    }
+
+    const prev = below.length ? below[below.length - 1] : null;
+    const up = ready[0];
+    const prevBtn = '<button class="btn small" data-act="levelGo" data-level="' + (prev || "") + '"' +
+      (prev ? "" : " disabled") + ' aria-label="Предыдущий уровень">‹</button>';
+    const upBtn = '<button class="btn small primary" data-act="levelGo" data-level="' + up +
+      '" aria-label="Следующий уровень">На ' + up + ' уровень ›</button>';
+
+    return '<div class="lvlswitch">' + prevBtn +
+      '<span class="lvlcur">Лист <b>' + cur + "</b> ур.</span>" + upBtn + "</div>";
+  }
+
   function renderXp() {
     const el = document.getElementById("sheetXp");
     if (!el) return;
@@ -277,12 +322,15 @@
           W.xp.toLocaleString("ru-RU") + (next != null ? " / " + next.toLocaleString("ru-RU") : "") +
           " XP</span></div>" +
         (next != null ? '<div class="hpbar"><div style="width:' + pct + '%"></div></div>' : "") +
-        '<div class="hint">' + (next != null
-          ? "До " + (level + 1) + " уровня: " + rest.toLocaleString("ru-RU") + " XP"
-          : "Предел развития достигнут") + "</div>" +
-        (earnedLevel > level
-          ? '<div class="hint" style="color:var(--gold)">Опыта хватает на ' + earnedLevel +
-            " уровень. Лист следующего уровня пока не заведён.</div>"
+        levelPanelHTML() +
+        '<div class="hint">' + (earnedLevel > level
+          ? "Опыта хватает на " + earnedLevel + " уровень."
+          : next != null
+            ? "До " + (level + 1) + " уровня: " + rest.toLocaleString("ru-RU") + " XP"
+            : "Предел развития достигнут") + "</div>" +
+        (earnedLevel > level && String(highestSheet()) === String(level)
+          ? '<div class="hint" style="color:var(--gold)">Лист ' + earnedLevel +
+            " уровня в приложении ещё не заведён.</div>"
           : "") +
         '<div class="inline"><input id="xpAmount" inputmode="text" placeholder="Сумма (+ или −)" aria-label="Сумма опыта">' +
           '<button class="btn primary" data-act="xpAdd">Начислить</button></div>' +
@@ -1203,6 +1251,8 @@
       addXp(b.dataset.n);
     } else if (act === "xpUndo") {
       undoXp();
+    } else if (act === "levelGo") {
+      switchLevel(b.dataset.level);
     } else if (act === "counterAdd") {
       S.counters.push({
         id: "counter-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
@@ -1535,7 +1585,9 @@
     getStore: getStoreState,
     setState: setSheetState,
     setStore: setStoreState,
-    setLevel: activateLevel,
+    setLevel: switchLevel,
+    addXp: addXp,
+    undoXp: undoXp,
     reset: resetSheet,
     exportAll: exportAll,
     importAll: importAll,
